@@ -34,13 +34,14 @@ const until = async fn => { const deadline = Date.now() + 60000; while (Date.now
   await page.getByRole('button', { name: 'Paper Copilot: Open Paper', exact: true }).click();
   const check = async (selectModel = false) => {
     let pdf, chat;
-    await until(async () => { for (const frame of page.frames()) { if (await frame.locator('#paper .page-image').count().catch(() => 0)) pdf = frame; if (await frame.locator('body.chat-only #chat-agent').count().catch(() => 0)) chat = frame; } return !!pdf && !!chat; });
-    await until(async () => await chat.locator('#chat-agent').inputValue() === 'custom:uclaude');
+    await until(async () => { for (const frame of page.frames()) { if (await frame.locator('#paper .page-image').count().catch(() => 0)) pdf = frame; if (await frame.locator('body.chat-only #chat-model').count().catch(() => 0)) chat = frame; } return !!pdf && !!chat; });
+    const opus = JSON.stringify(['custom:uclaude', 'opus']);
     if (selectModel) {
-      await chat.locator('#chat-model').selectOption('opus');
+      await until(async () => await chat.locator('#chat-model option').count() > 1);
+      await chat.locator('#chat-model').selectOption(opus);
       await chat.locator('#chat-effort').selectOption('xhigh');
     }
-    assert.equal(await chat.locator('#chat-model').inputValue(), 'opus');
+    await until(async () => await chat.locator('#chat-model').inputValue() === opus);
     assert.equal(await chat.locator('#chat-effort').inputValue(), 'xhigh');
     assert.equal(JSON.parse(await fs.readFile(conversationFile, 'utf8')).id, session);
     assert.equal(await page.getByRole('tab', { name: /^Paper · main\.tex/ }).count(), 1);

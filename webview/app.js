@@ -577,7 +577,7 @@ import { restoreFrame } from '../src/frame-cache';
     };
     before.onload = render; after.onload = render; before.src = `data:${a.header.mime};base64,${a.data}`; after.src = `data:${b.header.mime};base64,${b.data}`;
   }
-  const chatInput = document.querySelector('#chat-input'), chatAgent = document.querySelector('#chat-agent');
+  const chatInput = document.querySelector('#chat-input'), chatPermission = document.querySelector('#chat-permission');
   const chatModel = document.querySelector('#chat-model'), chatEffort = document.querySelector('#chat-effort');
   const claudeCommandCard = make('section', 'claude-command');
   claudeCommandCard.id = 'claude-command'; claudeCommandCard.hidden = true;
@@ -599,28 +599,44 @@ import { restoreFrame } from '../src/frame-cache';
     controls.append(command.login ? action('Cancel', () => invoke('cancel')) : action('Dismiss', () => invoke('dismiss')));
   }
   let chatDraftTimer;
-  const selectedOptions = () => ({ model: chatModel.value, effort: chatEffort.value });
+  // One picker lists every configured agent's models; each option value is [agent, model].
+  const modelValue = (agent, model) => JSON.stringify([agent, model]);
+  const currentAgent = () => state.chat?.agent;
+  const selectedOptions = () => ({ model: JSON.parse(chatModel.value)[1], effort: chatEffort.value, permission: chatPermission.value });
   function renderModelControls(options = {}) {
-    const catalog = state.chat?.catalogs[chatAgent.value] || { models: [], efforts: [] };
-    const option = (value, label) => { const element = document.createElement('option'); element.value = value; element.textContent = label; return element; };
-    chatModel.replaceChildren(option('', 'Default (agent settings)'), ...catalog.models.map(model => option(model.value, model.label)));
-    if (options.model && !catalog.models.some(model => model.value === options.model)) chatModel.append(option(options.model, options.model));
-    chatModel.append(option('__custom__', 'Other Model…')); chatModel.value = options.model || '';
-    const efforts = catalog.models.find(model => model.value === chatModel.value)?.efforts || catalog.efforts;
-    chatEffort.replaceChildren(option('', 'Default'), ...efforts.map(effort => option(effort, effort)));
+    const chat = state.chat; if (!chat) return;
+    const agent = chat.agent, option = (value, label) => { const element = document.createElement('option'); element.value = value; element.textContent = label; return element; };
+    const groups = chat.agents.map(profile => {
+      const group = document.createElement('optgroup'), locked = chat.lockedAgent && profile.id !== agent;
+      group.label = locked ? `${profile.name} (start a new session to switch)` : profile.name;
+      group.title = [profile.command, profile.claude_config_dir || profile.codex_home].filter(Boolean).join('\n');
+      const catalog = chat.catalogs[profile.id] || { models: [] }, saved = (profile.id === agent ? options : chat.agentRunOptions[profile.id]) || {};
+      const models = [...catalog.models]; if (saved.model && !models.some(model => model.value === saved.model)) models.push({ value: saved.model, label: saved.model });
+      group.append(option(modelValue(profile.id, ''), `${profile.name} · Default`), ...models.map(model => option(modelValue(profile.id, model.value), `${profile.name} · ${model.label}`)), option(modelValue(profile.id, '__custom__'), `${profile.name} · Other Model…`));
+      for (const item of group.children) item.disabled = locked;
+      return group;
+    });
+    chatModel.replaceChildren(...groups, option('__add_agent__', '＋ Add Agent…'));
+    chatModel.value = modelValue(agent, options.model || '');
+    const catalog = chat.catalogs[agent] || { models: [], efforts: [] }, efforts = catalog.models.find(model => model.value === options.model)?.efforts || catalog.efforts;
+    chatEffort.replaceChildren(option('', 'Default effort'), ...efforts.map(effort => option(effort, effort)));
     chatEffort.value = efforts.includes(options.effort) ? options.effort : '';
+    const modes = chat.permissions?.[chat.agents.find(profile => profile.id === agent)?.type] || [];
+    const fromSettings = modes.find(mode => mode.value === catalog.permission)?.label;
+    chatPermission.replaceChildren(option('', fromSettings ? `Settings · ${fromSettings}` : 'Settings'), ...modes.map(mode => option(mode.value, mode.label)));
+    chatPermission.value = modes.some(mode => mode.value === options.permission) ? options.permission : '';
   }
-  function saveChatDraft(options) { clearTimeout(chatDraftTimer); send({ type: 'chatDraft', text: chatInput.value, agent: chatAgent.value, options }); }
+  function saveChatDraft(options) { clearTimeout(chatDraftTimer); send({ type: 'chatDraft', text: chatInput.value, agent: currentAgent(), options }); }
   function saveChatOptions() {
     const options = selectedOptions();
-    state.chat.agentRunOptions[chatAgent.value] = options;
+    state.chat.agentRunOptions[currentAgent()] = options;
     saveChatDraft(options);
   }
   function updateChatControls() {
-    const chat = state.chat, notes = chat?.queuedNotes || [], ready = !!chatInput.value.trim() || notes.length > 0;
+    const chat = state.chat, notes = chat?.queuedNotes || [], ready = !!chatInput.value.trim() || notes.length > 0 || !!chat?.attachments?.length;
     document.querySelector('#send-chat').disabled = !chat || !ready || !!state.draft?.pending;
-    document.querySelector('#send-chat').textContent = chat?.busy || chat?.paused ? 'Send and Queue' : 'Send';
-    chatAgent.disabled = !!chat?.lockedAgent;
+    const sendLabel = chat?.busy || chat?.paused ? 'Send and Queue' : 'Send';
+    document.querySelector('#send-chat').title = sendLabel; document.querySelector('#send-chat').setAttribute('aria-label', sendLabel);
     document.querySelector('#new-session').disabled = !chat;
     document.querySelector('#stop-chat').hidden = !chat?.busy;
     document.querySelector('#resume-queue').hidden = !chat?.paused || !(chat?.tasks.length);
@@ -666,6 +682,7 @@ import { restoreFrame } from '../src/frame-cache';
       renderAgentOutput(article, message);
       for (const row of article.querySelectorAll('.agent-activity')) row.open = expanded.has(`${message.id}:${row.dataset.activityId}`);
       for (const note of message.notes || []) { const chip = action(`Page ${note.page + 1} · ${note.comment}`, () => send({ type: 'revealNote', id: note.id }), 'message-note'); chip.title = note.comment; article.append(chip); }
+      for (const file of message.attachments || []) article.append(make('div', 'message-attachment', `Attached · ${file.name}`));
       if (message.status === 'queued') article.append(make('small', 'message-status', 'Queued'));
       if (message.status === 'running') article.append(make('small', 'message-status', 'Running…'));
       if (message.status === 'interrupted') article.append(make('small', 'message-status', 'The previous run was interrupted. Continue in this session.'));
@@ -680,6 +697,12 @@ import { restoreFrame } from '../src/frame-cache';
       const remove = action('×', () => send({ type: 'removeQueuedNote', id: note.id }), 'remove-queued-note'); remove.setAttribute('aria-label', 'Remove this annotation from the draft');
       row.append(label, remove); notes.append(row);
     }
+    const attached = document.querySelector('#chat-attachments'); attached.replaceChildren();
+    for (const file of chat.attachments || []) {
+      const row = make('div', 'queued-note'), label = make('span', 'queued-note-label', `Attached · ${file.name}`); label.title = file.name;
+      const remove = action('×', () => send({ type: 'removeAttachment', id: file.id }), 'remove-queued-note'); remove.setAttribute('aria-label', `Remove ${file.name}`);
+      row.append(label, remove); attached.append(row);
+    }
     const tasks = document.querySelector('#task-queue'); tasks.replaceChildren(); tasks.hidden = !chat.tasks.length;
     if (chat.tasks.length) tasks.append(make('div', 'queue-heading', `Queued Tasks · ${chat.tasks.length}`));
     for (const task of chat.tasks) {
@@ -687,28 +710,98 @@ import { restoreFrame } from '../src/frame-cache';
       row.append(make('span', '', task.text || `${task.count}  PDF Annotations`), action('×', () => send({ type: 'removeQueuedTurn', id: task.id }))); tasks.append(row);
     }
     if (document.activeElement !== chatInput) chatInput.value = chat.draft || '';
-    chatAgent.replaceChildren(...chat.agents.map(profile => { const option = document.createElement('option'); option.value = profile.id; option.textContent = profile.name; option.title = [profile.command, profile.claude_config_dir || profile.codex_home].filter(Boolean).join('\n'); return option; }));
-    const addAgent = document.createElement('option'); addAgent.value = '__add_agent__'; addAgent.textContent = '＋ Add Agent…'; chatAgent.append(addAgent);
-    chatAgent.value = chat.agent; renderModelControls(chat.agentRunOptions[chat.agent]); updateChatControls(); renderAnnotation();
+    renderModelControls(chat.agentRunOptions[chat.agent]); updateChatControls(); renderAnnotation();
   }
   function sendChat(ids) {
     if (document.querySelector('#send-chat').disabled) return;
     closeAnnotation(); document.querySelector('#chat-error').hidden = true;
     clearTimeout(chatDraftTimer);
-    send({ type: 'chatSend', instruction: chatInput.value, agent: chatAgent.value, ids: Array.isArray(ids) ? ids : (state.chat?.queuedNotes || []).map(n => n.id), options: selectedOptions() });
+    send({ type: 'chatSend', instruction: chatInput.value, agent: currentAgent(), ids: Array.isArray(ids) ? ids : (state.chat?.queuedNotes || []).map(n => n.id), options: selectedOptions() });
   }
-  chatInput.oninput = () => { updateChatControls(); clearTimeout(chatDraftTimer); chatDraftTimer = setTimeout(saveChatDraft, 150); };
+  chatInput.oninput = () => { updateChatControls(); updateSlashMenu(); clearTimeout(chatDraftTimer); chatDraftTimer = setTimeout(saveChatDraft, 150); };
   let composing = false;
-  chatInput.oncompositionstart = () => { composing = true; }; chatInput.oncompositionend = () => { composing = false; };
+  chatInput.oncompositionstart = () => { composing = true; }; chatInput.oncompositionend = () => { composing = false; updateSlashMenu(); };
+  const slashMenu = document.querySelector('#slash-menu'), slashCommands = new Map(), slash = { items: [], index: 0, token: null, dismissed: null };
+  function slashToken() {
+    const caret = chatInput.selectionStart, match = /^\/(\S*)$/.exec(chatInput.value.slice(0, caret));
+    return match && chatInput.selectionEnd === caret && !/^\S/.test(chatInput.value.slice(caret)) ? match[1] : null;
+  }
+  function closeSlashMenu() { slashMenu.hidden = true; slash.items = []; slash.token = null; }
+  function renderSlashMenu(loading) {
+    slashMenu.replaceChildren(...(loading ? [make('div', 'slash-item loading', 'Loading commands…')] : slash.items.map((command, index) => {
+      const row = make('div', 'slash-item'); row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(index === slash.index));
+      row.append(make('span', 'slash-name', '/' + command.name), make('span', 'slash-hint', command.argumentHint || ''), make('span', 'slash-description', command.description));
+      row.title = command.description;
+      row.onmousedown = event => { event.preventDefault(); slash.index = index; acceptSlash(); };
+      return row;
+    })));
+    slashMenu.hidden = false; slashMenu.children[slash.index]?.scrollIntoView({ block: 'nearest' });
+  }
+  function updateSlashMenu() {
+    if (slash.dismissed !== null && slash.dismissed !== chatInput.value) slash.dismissed = null;
+    const token = document.activeElement === chatInput && !composing && slash.dismissed === null ? slashToken() : null, agent = currentAgent();
+    if (token === null) { closeSlashMenu(); return; }
+    if (!slashCommands.has(agent)) { slashCommands.set(agent, null); send({ type: 'slashCommands', agent }); }
+    const commands = slashCommands.get(agent);
+    if (!commands) { slash.items = []; slash.token = token; renderSlashMenu(true); return; }
+    const query = token.toLowerCase(), name = command => command.name.toLowerCase();
+    const items = [...commands.filter(command => name(command).startsWith(query)), ...commands.filter(command => !name(command).startsWith(query) && name(command).includes(query))];
+    if (!items.length) { closeSlashMenu(); return; }
+    if (token !== slash.token) slash.index = 0;
+    slash.items = items; slash.token = token; slash.index = Math.min(slash.index, items.length - 1); renderSlashMenu();
+  }
+  function acceptSlash() {
+    const command = slash.items[slash.index]; if (!command) return;
+    const head = '/' + command.name + ' ', rest = chatInput.value.slice(chatInput.selectionStart).replace(/^\s+/, '');
+    chatInput.value = head + rest; chatInput.setSelectionRange(head.length, head.length);
+    closeSlashMenu(); chatInput.dispatchEvent(new Event('input'));
+  }
+  chatInput.addEventListener('click', updateSlashMenu);
+  chatInput.addEventListener('keyup', event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) updateSlashMenu(); });
+  chatInput.addEventListener('blur', closeSlashMenu);
+  function attachFiles(files) {
+    for (const file of files) {
+      if (file.size > 20 * 1024 * 1024) { document.querySelector('#chat-error').textContent = `${file.name} is larger than 20 MiB.`; document.querySelector('#chat-error').hidden = false; continue; }
+      const reader = new FileReader();
+      reader.onload = () => send({ type: 'chatAttach', name: file.name || `pasted.${(file.type.split('/')[1] || 'bin').replace(/\W.*$/, '')}`, data: String(reader.result).replace(/^data:[^,]*,/, '') });
+      reader.readAsDataURL(file);
+    }
+  }
+  chatInput.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.files || [])]; if (!files.length) return;
+    event.preventDefault(); attachFiles(files);
+  });
+  const mac = /Mac/.test(navigator.platform);
   chatInput.onkeydown = event => {
+    if (!slashMenu.hidden && slash.items.length) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); slash.index = (slash.index + (event.key === 'ArrowDown' ? 1 : -1) + slash.items.length) % slash.items.length; renderSlashMenu(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); slash.dismissed = chatInput.value; closeSlashMenu(); return; }
+      const enter = event.key === 'Enter' && !event.shiftKey && !event.isComposing && !composing && event.keyCode !== 229;
+      if (event.key === 'Tab' || enter) {
+        if (enter && slash.items[slash.index].name.toLowerCase() === slash.token.toLowerCase()) closeSlashMenu();
+        else { event.preventDefault(); acceptSlash(); return; }
+      }
+    }
+    // Claude Code pastes images with Ctrl+V on macOS; VS Code delivers the full clipboard to the focused webview.
+    if (mac && event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'v') { event.preventDefault(); send({ type: 'pasteClipboard' }); return; }
     if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && !composing && event.keyCode !== 229) { event.preventDefault(); if (!event.repeat) sendChat(); }
   };
-  chatAgent.onchange = () => { if (chatAgent.value === '__add_agent__') { chatAgent.value = state.chat.agent; send({ type: 'addAgent' }); } else { state.chat.agent = chatAgent.value; renderModelControls(state.chat.agentRunOptions[chatAgent.value]); saveChatDraft(); } };
   chatModel.onchange = () => {
-    if (chatModel.value === '__custom__') { renderModelControls(state.chat.agentRunOptions[chatAgent.value]); saveChatDraft(); send({ type: 'chooseModel' }); }
-    else { renderModelControls(selectedOptions()); saveChatOptions(); }
+    if (chatModel.value === '__add_agent__') { renderModelControls(state.chat.agentRunOptions[currentAgent()]); send({ type: 'addAgent' }); return; }
+    const [agent, model] = JSON.parse(chatModel.value), saved = state.chat.agentRunOptions[agent] || {};
+    state.chat.agent = agent;
+    if (model === '__custom__') { renderModelControls(saved); saveChatDraft(); send({ type: 'chooseModel', agent }); }
+    else { renderModelControls({ ...saved, model }); saveChatOptions(); }
+    updateSlashMenu();
   };
   chatEffort.onchange = saveChatOptions;
+  chatPermission.onchange = saveChatOptions;
+  document.querySelector('#add-file').onclick = () => send({ type: 'pickFiles' });
+  document.querySelector('#slash-button').onclick = () => {
+    if (!chatInput.value.startsWith('/')) chatInput.value = '/' + (chatInput.value ? ' ' + chatInput.value : '');
+    const end = chatInput.value.search(/\s|$/);
+    chatInput.focus(); chatInput.setSelectionRange(end, end); chatInput.dispatchEvent(new Event('input'));
+  };
   document.querySelector('#send-chat').onclick = sendChat;
   document.querySelector('#new-session').onclick = () => { document.querySelector('#chat-error').hidden = true; send({ type: 'newSession' }); };
   document.querySelector('#resume-queue').onclick = () => send({ type: 'resumeQueue' });
@@ -774,6 +867,7 @@ import { restoreFrame } from '../src/frame-cache';
     else if (message.type === 'decisions') { for (const list of Object.values(state.markers)) for (const marker of list) { const edit = message.edits.find(e => e.id === marker.id); if (edit) marker.decision = edit.decision; } for (const record of state.rows.values()) if (record.frame) drawMarks(record); }
     else if (message.type === 'chatState') renderChat(message);
     else if (message.type === 'claudeCommand') renderClaudeCommand(message.command);
+    else if (message.type === 'slashCommands') { slashCommands.set(message.agent, message.commands); updateSlashMenu(); }
     else if (message.type === 'sendSelectedNotes') sendChat(message.ids);
     else if (message.type === 'agentOutput') {
       const response = state.chat?.messages.find(item => item.id === message.id); if (!response) return;

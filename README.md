@@ -37,7 +37,7 @@ Select a passage, click **Add Annotation** (Add note), and describe the change. 
 
 ### 2. Continue the conversation and review the result
 
-The conversation streams replies, tool calls, and command output. **Enter** sends a chat message; **Shift+Enter** inserts a newline. New tasks wait in the same session when the agent is busy.
+The conversation streams replies, tool calls, and command output. **Enter** sends a chat message; **Shift+Enter** inserts a newline. New tasks wait in the same session when the agent is busy. The toolbar under the composer holds **+** (add files), **/** (commands), one model picker listing the models of every configured agent (Codex, Claude Code, and custom profiles), the reasoning effort, and the permission mode: Claude offers *Edit automatically*, *Plan only*, and *Full access*; Codex offers *Edit workspace*, *Read only*, and *Full access*. The first entry, *Settings*, uses each agent's own configured mode: `permissions.defaultMode` from Claude's `settings.json` (user, then project `.claude/settings.json` and `.claude/settings.local.json`) and the top-level `sandbox_mode` from Codex's `config.toml`; without one, Claude edits automatically and Codex edits the workspace. Each agent remembers its own model, effort, and permission mode. Type `/` to pick from the selected Claude agent's commands and skills; **Tab** or **Enter** completes the highlighted one. **+** attaches project files in place and copies files from elsewhere. Paste files or screenshots into the composer (**Cmd+V**, or **Ctrl+V** as in Claude Code) to attach them to the next message; images go to the agent as images and other files as paths.
 
 Click a change in **Current Changes** (Current changes) to open its source diff. Click a PDF change marker to see the originating annotation or conversation request. The review card supports **Accept Change** (Accept), **Reject Change** (Reject), and **Follow Up** (Follow up).
 
@@ -76,6 +76,8 @@ paper's current display scale; a full-width figure or reference occupies its
 rendered line width. Wide content scrolls horizontally within a narrow editor.
 The preview region is rendered again at the display's pixel density, including
 Retina screens. Zooming creates a sharper render at the new size.
+
+Press **Ctrl+P** in the PDF view (or run **Paper Copilot: Print PDF**, also in the PDF context menu) to print. The extension builds the PDF from the saved files first. On a Mac, the macOS print panel opens directly, with page previews, printer, and page range. In a Remote SSH window, the PDF opens in your local browser through a forwarded link, ready to print.
 
 ## Build and install
 
@@ -175,7 +177,7 @@ Choose **＋ Add Agent…** in the conversation to select a CLI type, name, opti
 
 For a custom agent, a blank executable uses the built-in agent's executable and a blank directory inherits the CLI environment. Use the same directory spelling as in the terminal, including symlink paths. Start a new session when changing a profile's account or session directory.
 
-With a Claude agent selected, send `/help`, `/status`, or `/login` in Paper Chat. The result appears in the chat panel. For sign-in, open the official Claude authorization page and paste the code back into the sign-in card. The CLI uses the selected profile on the workspace host. Claude commands and skills supported in print mode can also be sent from the composer.
+With a Claude agent selected, send `/help`, `/status`, or `/login` in Paper Chat. The result appears in the chat panel. For sign-in, open the official Claude authorization page and paste the code back into the sign-in card. The CLI uses the selected profile on the workspace host. Claude commands and skills supported in print mode can also be sent from the composer. Paper Chat's Claude sessions run in the paper project and appear in `claude --resume` and `/resume` in that folder.
 
 The revision prompt includes the current project path, the author's instruction, selected PDF text, source context, and available selection screenshots. It also requests the optional **SE-paper-revising** skill at `<agent-config>/skills/paper-review/SKILL.md`. The skill is user-installed; when unavailable, the prompt asks the agent to report that and continue with the request. The complete prompt template is in [src/agent.ts](src/agent.ts).
 

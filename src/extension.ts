@@ -134,7 +134,7 @@ export function activate(context: vscode.ExtensionContext) {
   register('selectAllNotes', () => active?.selectAllNotes()); register('sendSelectedNotes', () => active?.sendSelectedNotes());
   register('acceptSelectedEdits', () => active?.acceptSelectedEdits());
   register('compare', () => active?.compare()); register('apply', () => active?.apply()); register('endTask', () => active?.finishTask()); register('undoApplication', () => active?.undo());
-  register('rebuild', () => active?.rebuild()); register('nextChange', () => active?.nextEdit(1)); register('previousChange', () => active?.nextEdit(-1));
+  register('rebuild', () => active?.rebuild()); register('print', () => active?.printPdf()); register('nextChange', () => active?.nextEdit(1)); register('previousChange', () => active?.nextEdit(-1));
   register('refreshReview', () => active?.refreshReview(true));
   register('refreshHistory', () => active?.refreshHistory());
   register('historyDiff', (item?: HistoryItem) => item?.change && item.paper.showLocalHistory(item.point, item.change.file));

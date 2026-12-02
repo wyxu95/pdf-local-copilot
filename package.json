@@ -2,7 +2,7 @@
   "name": "pdf-local-copilot",
   "displayName": "Paper Copilot",
   "description": "Annotate your paper, revise with local Codex or Claude, and review live TeXpresso previews.",
-  "version": "0.8.10",
+  "version": "0.8.16",
   "publisher": "local-paper-tools",
   "license": "MIT",
   "engines": {
@@ -257,6 +257,12 @@
         "command": "pdfLocal.checkSetup",
         "title": "Paper Copilot: Check Setup",
         "icon": "$(checklist)"
+      },
+      {
+        "command": "pdfLocal.print",
+        "title": "Paper Copilot: Print PDF",
+        "icon": "$(printer)",
+        "enablement": "pdfLocal.hasPaper"
       }
     ],
     "menus": {
@@ -498,6 +504,11 @@
           "command": "pdfLocal.toggleRegion",
           "when": "webviewId == pdfLocal.paper",
           "group": "paper@8"
+        },
+        {
+          "command": "pdfLocal.print",
+          "when": "webviewId == pdfLocal.paper",
+          "group": "paper@9"
         }
       ],
       "editor/context": [
@@ -669,6 +680,13 @@
           }
         ],
         "priority": "option"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "pdfLocal.print",
+        "key": "ctrl+p",
+        "when": "activeWebviewPanelId == pdfLocal.paper"
       }
     ]
   },

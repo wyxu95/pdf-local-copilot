@@ -5,17 +5,17 @@ import { randomUUID, createHash } from 'node:crypto';
 import { LivePreview, type PagePoint } from './live';
 import type { Frame, FrameHeader } from './protocol';
 import { type Task, changes, inside, WorkingTree } from './project';
-import { type Note, type Agent, isClaudeSlashCommand, runAgent } from './agent';
-import { claudeAuthStatus, startClaudeLogin } from './claude-commands';
+import { type Note, type Agent, isClaudeSlashCommand, isImageFile, runAgent } from './agent';
+import { claudeAuthStatus, claudeSlashCommands, startClaudeLogin, type SlashCommand } from './claude-commands';
 import { type Review, type Edit, type Decision, type ReviewRequest, makeReview, materialize, reviewPlan, decide, editPosition, loadReview, saveReview, mapLine, associateReview, resolvedNoteIds } from './review';
 import { BuildManager, engineFor, parseProblems, type BuildStep, type TexEngine } from './build';
 import { trackNotes, quoteGeometry, nearbyGeometry, regionGeometry, locateAnnotation } from './anchors';
 import { applyWithUndo, undoApplication, recordWorkspace } from './history';
-import { ConversationStore, type QueuedTurn } from './conversation';
+import { ConversationStore, type Attachment, type QueuedTurn } from './conversation';
 import { agentsFromSettings, type CustomAgent, type AgentKind, type AgentProfile } from './agents';
 import { nearestTextPoint, textContext } from './view-geometry';
 import { refineSourceLocation } from './source-location';
-import { modelCatalog, runOptions, type ModelCatalog, type RunOptions } from './models';
+import { modelCatalog, permissionModes, runOptions, settingsPermission, type ModelCatalog, type RunOptions } from './models';
 import type { AgentActivity, AgentUpdate } from './agent-output';
 import type { ReviewBase } from './review-base';
 import { alignReviewSource } from './review-geometry';
@@ -24,6 +24,7 @@ import { historyUri } from './history-files';
 import { displayHistoryLabel } from './history-label';
 import { gitHead, committedReviewFiles, acceptCommittedReview } from './commit-review';
 import { FrameDelivery } from './frame-delivery';
+import { printPdf } from './print';
 
 interface UI {
   output: vscode.OutputChannel; diagnostics: vscode.DiagnosticCollection;
@@ -65,6 +66,7 @@ export class Paper {
   private conversation: ConversationStore;
   private claudeCommand?: ClaudeCommandView;
   private claudeLogin?: { run: ReturnType<typeof startClaudeLogin>; url?: URL };
+  private slashCommands = new Map<string, Promise<SlashCommand[]>>();
   private catalogs: Record<string, ModelCatalog> = {};
   private workingTree?: WorkingTree;
   private processingQueue = false; private draining?: Promise<void>;
@@ -124,6 +126,12 @@ export class Paper {
         }); return;
       }
       if (m.type === 'chatSend') { void this.sendChat(m.instruction, m.agent, m.ids, m.options).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
+      if (m.type === 'slashCommands' && typeof m.agent === 'string' && panel === this.chatPanel) {
+        void this.listSlashCommands(m.agent).then(commands => this.post(panel, { type: 'slashCommands', agent: m.agent, commands })); return;
+      }
+      if (m.type === 'chatAttach' && panel === this.chatPanel) { void this.attach(m.name, m.data).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
+      if (m.type === 'removeAttachment' && typeof m.id === 'string') { void this.removeAttachment(m.id).catch(this.ui.report); return; }
+      if (m.type === 'pasteClipboard' && panel === this.chatPanel) { void vscode.commands.executeCommand('editor.action.clipboardPasteAction'); return; }
       if (m.type === 'claudeCommandAction' && panel === this.chatPanel) {
         void this.claudeCommandAction(m.action, m.code).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return;
       }
@@ -141,7 +149,8 @@ export class Paper {
         } catch (e) { this.both({ type: 'chatError', message: String(e) }); }
         return;
       }
-      if (m.type === 'chooseModel') { void this.chooseModel().catch(this.ui.report); return; }
+      if (m.type === 'chooseModel') { void this.chooseModel(m.agent).catch(this.ui.report); return; }
+      if (m.type === 'pickFiles' && panel === this.chatPanel) { void this.pickFiles().catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
       if (m.type === 'showLogs') { this.ui.output.show(true); return; }
       if (m.type === 'addAgent') { void this.addAgent().catch(this.ui.report); return; }
       if (m.type === 'stopQueue') { void this.stopAgent().catch(this.ui.report); return; }
@@ -171,7 +180,7 @@ export class Paper {
       });
     }));
     const nonce = randomUUID().replaceAll('-', ''), resource = (file: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'dist', file));
-    panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src ${panel.webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('style.css')}"><title>Paper PDF</title></head><body class="${chatOnly ? 'chat-only' : 'secondary'}"><div id="reader"><main id="viewport"><div id="pages"></div></main><aside id="chat" aria-label="Paper Chat"><header class="chat-header"><strong>Current Session</strong><button id="new-session" title="Start a new session to reset the agent context">New Session</button></header><div id="chat-messages" role="log" aria-live="polite"></div><div id="task-queue"></div><div id="chat-error" role="alert" hidden></div><section id="chat-composer"><div id="queued-notes"></div><textarea id="chat-input" rows="4" aria-label="Revision request" placeholder="Describe the revision, or select PDF annotations…"></textarea><div class="chat-controls"><select id="chat-agent" aria-label="Local Agent"><option value="codex">Codex</option><option value="claude">Claude Code</option></select><button id="resume-queue" hidden>Resume Queue</button><button id="stop-chat" hidden>Stop</button><button id="send-chat" class="primary">Send</button></div><div class="model-controls"><label>Model<select id="chat-model" aria-label="Model"></select></label><label>Reasoning Effort<select id="chat-effort" aria-label="Reasoning Effort"></select></label></div><p class="chat-hint">Enter to send · Shift+Enter for a newline</p><p id="session-status">Select annotations in the sidebar and send them together.</p></section></aside></div><script nonce="${nonce}" src="${resource('app.js')}"></script></body></html>`;
+    panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src ${panel.webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${resource('style.css')}"><title>Paper PDF</title></head><body class="${chatOnly ? 'chat-only' : 'secondary'}"><div id="reader"><main id="viewport"><div id="pages"></div></main><aside id="chat" aria-label="Paper Chat"><header class="chat-header"><strong>Current Session</strong><button id="new-session" title="Start a new session to reset the agent context">New Session</button></header><div id="chat-messages" role="log" aria-live="polite"></div><div id="task-queue"></div><div id="chat-error" role="alert" hidden></div><section id="chat-composer"><div id="queued-notes"></div><div id="chat-attachments"></div><div class="composer-box"><div id="slash-menu" role="listbox" aria-label="Commands" hidden></div><textarea id="chat-input" rows="4" aria-label="Revision request" placeholder="Describe the revision, or select PDF annotations…"></textarea><div class="composer-toolbar"><button id="add-file" title="Add files" aria-label="Add files">+</button><button id="slash-button" title="Commands" aria-label="Commands">/</button><select id="chat-model" aria-label="Model"></select><select id="chat-effort" aria-label="Reasoning Effort" title="Reasoning effort"></select><span class="toolbar-spacer"></span><select id="chat-permission" aria-label="Permissions" title="What the agent may do without asking"></select><button id="resume-queue" hidden>Resume Queue</button><button id="stop-chat" hidden>Stop</button><button id="send-chat" class="primary" title="Send" aria-label="Send">↑</button></div></div><p class="chat-hint">Enter to send · Shift+Enter for a newline · / for commands · Paste files or images</p><p id="session-status">Select annotations in the sidebar and send them together.</p></section></aside></div><script nonce="${nonce}" src="${resource('app.js')}"></script></body></html>`;
     return panel;
   }
   private post(panel: vscode.WebviewPanel | undefined, value: object) { if (!this.disposed && panel) void panel.webview.postMessage(value); }
@@ -420,6 +429,20 @@ export class Paper {
   private scheduleBuild(side: 'before' | 'after') {
     clearTimeout(this.buildTimers.get(side));
     this.buildTimers.set(side, setTimeout(() => { if (!this.disposed) void this.rebuild(side, false).catch(e => this.log(String(e) + '\n')); }, 800));
+  }
+  async printPdf() {
+    const build = this.currentSide === 'after' && this.afterBuild ? this.afterBuild : this.beforeBuild;
+    if (!build) throw new Error('The paper is still starting. Please retry shortly.');
+    if (this.dirtyProjectDocument()) vscode.window.setStatusBarMessage('Printing the saved files; unsaved edits are not included.', 8000);
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Building the PDF for printing…' }, async () => {
+      try { await this.buildNow(build); }
+      catch (error) {
+        try { await fs.access(build.pdf); } catch { throw error; }
+        this.log(`Printing the last successful build: ${String(error)}\n`);
+        void vscode.window.showWarningMessage('The latest build failed, so the last successful PDF will be printed.');
+      }
+    });
+    await printPdf(build.pdf);
   }
   async rebuild(side: 'before' | 'after' = this.currentSide, notify = true) {
     const build = side === 'before' ? this.beforeBuild : this.afterBuild, preview = side === 'before' ? this.before : this.after;
@@ -670,9 +693,9 @@ export class Paper {
   private chatState() {
     const conversation = this.conversation.value, agents = this.agentProfiles();
     return {
-      agents, agentName: this.agentProfile(conversation.agent).name, catalogs: this.catalogs,
+      agents, agentName: this.agentProfile(conversation.agent).name, catalogs: this.catalogs, permissions: permissionModes,
       agentRunOptions: Object.fromEntries(agents.map(profile => [profile.id, this.agentRunOptions(profile.id)])),
-      messages: conversation.messages, queuedNotes: [...this.selectedNotes].map(id => this.notes.find(n => n.id === id)).filter((n): n is Note => !!n).map(n => ({ id: n.id, page: n.page, comment: n.comment })),
+      messages: conversation.messages, attachments: (conversation.attachments || []).map(({ id, name }) => ({ id, name })), queuedNotes: [...this.selectedNotes].map(id => this.notes.find(n => n.id === id)).filter((n): n is Note => !!n).map(n => ({ id: n.id, page: n.page, comment: n.comment })),
       tasks: conversation.queue.map(turn => ({ id: turn.id, text: turn.instruction, count: turn.notes.length })),
       active: conversation.activeTurn?.id, busy: this.queueActive, paused: conversation.paused, draft: conversation.draft, agent: conversation.agent,
       lockedAgent: conversation.messages.some(m => m.role === 'user') || !!conversation.task?.sessions?.[conversation.agent],
@@ -687,7 +710,7 @@ export class Paper {
     return bound?.id.startsWith('custom:') ? [bound, ...profiles.filter(profile => profile.id !== bound.id)] : profiles;
   }
   private agentProfile(id: string): AgentProfile { return this.agentProfiles().find(profile => profile.id === id) || this.agentProfiles()[0]; }
-  private async loadModels() { this.catalogs = Object.fromEntries(await Promise.all(this.agentProfiles().map(async profile => [profile.id, await modelCatalog(profile)]))); }
+  private async loadModels() { this.catalogs = Object.fromEntries(await Promise.all(this.agentProfiles().map(async profile => [profile.id, await modelCatalog(profile, this.root)]))); }
   private agentRunOptions(id: Agent): RunOptions {
     const conversation = this.conversation.value;
     return this.context.globalState.get<RunOptions>(`agentRunOptions:${id}`)
@@ -696,8 +719,8 @@ export class Paper {
   private async saveAgentRunOptions(profile: AgentProfile, value: unknown) {
     await this.context.globalState.update(`agentRunOptions:${profile.id}`, runOptions(value, profile.type));
   }
-  private async chooseModel() {
-    const profile = this.agentProfile(this.conversation.value.agent), options = this.agentRunOptions(profile.id);
+  private async chooseModel(agent: unknown) {
+    const profile = this.agentProfile(typeof agent === 'string' ? agent : this.conversation.value.agent), options = this.agentRunOptions(profile.id);
     const model = await vscode.window.showInputBox({ title: 'Model Name', prompt: 'Enter a model name or alias supported by the local CLI', value: options.model || '' });
     if (model === undefined) return;
     await this.saveAgentRunOptions(profile, { ...options, model });
@@ -727,6 +750,64 @@ export class Paper {
     await this.saveConversation();
   }
   private async saveConversation() { this.both({ type: 'chatState', ...this.chatState() }); await this.conversation.save(); }
+  private async listSlashCommands(agent: string): Promise<SlashCommand[]> {
+    const profile = this.agentProfiles().find(profile => profile.id === agent);
+    if (profile?.type !== 'claude') return [];
+    const local: SlashCommand[] = [
+      { name: 'login', description: 'Sign in with Claude' },
+      { name: 'status', description: 'Show this profile’s authentication and configuration' },
+      { name: 'help', description: 'Show Paper Chat commands' }
+    ];
+    let listing = this.slashCommands.get(profile.id);
+    if (!listing) {
+      const pending: Promise<SlashCommand[]> = claudeSlashCommands(profile, this.root).catch(error => {
+        this.log(`Cannot list Claude commands: ${String(error)}\n`);
+        if (this.slashCommands.get(profile.id) === pending) this.slashCommands.delete(profile.id);
+        return [];
+      });
+      this.slashCommands.set(profile.id, listing = pending);
+    }
+    return [...local, ...(await listing).filter(command => !local.some(item => item.name === command.name))];
+  }
+  private get attachmentDir() { return path.join(this.root, '.pdf-local-copilot', 'attachments'); }
+  private addAttachment(file: string, size: number) {
+    const attachments = this.conversation.value.attachments ??= [], name = path.basename(file), limit = isImageFile(file) ? 5 : 20;
+    if (attachments.length >= 20) throw new Error('Send the current attachments before adding more.');
+    if (!size) throw new Error(`${name} is empty.`);
+    if (size > limit * 1024 * 1024) throw new Error(`${name} is larger than ${limit} MiB.`);
+    const attachment: Attachment = { id: randomUUID(), name, path: path.relative(this.root, file) };
+    attachments.push(attachment); return attachment;
+  }
+  private async storeAttachment(name: string, bytes: Buffer) {
+    const file = path.basename(name).replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').slice(-120) || 'pasted-file';
+    const attachment = this.addAttachment(file, bytes.length), target = path.join(this.attachmentDir, attachment.id, file);
+    attachment.path = path.relative(this.root, target);
+    try { await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, bytes); }
+    catch (error) { this.conversation.value.attachments = this.conversation.value.attachments!.filter(item => item !== attachment); throw error; }
+  }
+  private async attach(name: unknown, data: unknown) {
+    if (typeof name !== 'string' || typeof data !== 'string') throw new Error('Invalid attachment.');
+    await this.storeAttachment(name, Buffer.from(data, 'base64'));
+    await this.saveConversation();
+  }
+  private async pickFiles() {
+    const files = await vscode.window.showOpenDialog({ title: 'Add Files to Paper Chat', canSelectMany: true, defaultUri: vscode.Uri.file(this.root), openLabel: 'Add' });
+    try {
+      for (const { fsPath: file } of files || []) {
+        // Project files are referenced in place so the agent reads and edits the real file.
+        if (inside(this.root, file) && !inside(path.join(this.root, '.pdf-local-copilot'), file)) this.addAttachment(file, (await fs.stat(file)).size);
+        else await this.storeAttachment(path.basename(file), await fs.readFile(file));
+      }
+    } finally { if (files?.length) await this.saveConversation(); }
+  }
+  private async removeAttachment(id: string) {
+    const conversation = this.conversation.value, attachment = conversation.attachments?.find(item => item.id === id);
+    if (!attachment) return;
+    conversation.attachments = conversation.attachments!.filter(item => item !== attachment);
+    await this.saveConversation();
+    const dir = path.dirname(path.resolve(this.root, attachment.path));
+    if (path.dirname(dir) === this.attachmentDir) await fs.rm(dir, { recursive: true, force: true });
+  }
   private showClaudeCommand(command?: ClaudeCommandView) {
     this.claudeCommand = command;
     this.post(this.chatPanel, { type: 'claudeCommand', command });
@@ -798,13 +879,14 @@ export class Paper {
     }
     const slash = profile.type === 'claude' && isClaudeSlashCommand(command);
     const notes = slash ? [] : [...new Set(ids)].map(id => this.notes.find(note => note.id === id)).filter((note): note is Note => !!note);
-    if (!command && !notes.length) throw new Error('Enter a revision request or select PDF annotations to send.');
+    const attachments = conversation.attachments || [];
+    if (!command && !notes.length && !attachments.length) throw new Error('Enter a revision request or select PDF annotations to send.');
     const selectedOptions = runOptions(options ?? this.agentRunOptions(chosen), profile.type);
     if (conversation.agent !== chosen) conversation.runOptions = undefined;
     conversation.agent = chosen; conversation.agentProfile ??= structuredClone(profile); await this.context.workspaceState.update('lastAgent', chosen);
-    const turn: QueuedTurn = { id: randomUUID(), assistantId: randomUUID(), agent: chosen, instruction: command, notes: structuredClone(notes), options: structuredClone(selectedOptions) };
-    conversation.queue.push(turn);
-    conversation.messages.push({ id: turn.id, role: 'user', text: turn.instruction || 'Revise the paper using these PDF annotations.', notes: notes.map(n => ({ id: n.id, page: n.page, comment: n.comment })), status: 'queued' });
+    const turn: QueuedTurn = { id: randomUUID(), assistantId: randomUUID(), agent: chosen, instruction: command, notes: structuredClone(notes), options: structuredClone(selectedOptions), attachments };
+    conversation.queue.push(turn); conversation.attachments = [];
+    conversation.messages.push({ id: turn.id, role: 'user', text: turn.instruction || (notes.length ? 'Revise the paper using these PDF annotations.' : 'Use the attached files.'), notes: notes.map(n => ({ id: n.id, page: n.page, comment: n.comment })), attachments: attachments.map(({ name }) => ({ name })), status: 'queued' });
     for (const note of notes) this.selectedNotes.delete(note.id); conversation.selectedNotes = [...this.selectedNotes];
     if (conversation.draft === instruction) conversation.draft = '';
     this.both({ type: 'chatSent', instruction }); await this.saveConversation(); this.ui.refresh(); this.startQueue();
@@ -833,7 +915,7 @@ export class Paper {
               outputTimer = undefined; this.both({ type: 'agentOutput', id: response.id, text: response.text, activities: response.activities });
               void this.conversation.save().catch(e => this.log(String(e)));
             }, 100);
-          }, turn.options, turn.id);
+          }, turn.options, turn.id, turn.attachments);
           response.status = 'completed'; if (!response.text) response.text = 'This task is complete. Review its changes in the PDF.'; if (user) user.status = 'completed';
         } catch (e) {
           response.status = 'failed'; response.text += `\n${e instanceof Error ? e.message : String(e)}`; if (user) user.status = 'failed'; conversation.paused = true;
@@ -889,7 +971,7 @@ export class Paper {
     const panel = this.chatPanel = this.createPanel('chat', this.panel.viewColumn ? this.panel.viewColumn + 1 : vscode.ViewColumn.Beside, undefined, preserveFocus);
     panel.onDidDispose(() => { if (this.chatPanel === panel) { this.chatPanel = undefined; this.chatReady = false; } });
   }
-  private async executeTurn(chosen: Agent, selected: Note[], instruction: string, assistant: (update: AgentUpdate) => void, options: RunOptions = {}, requestId: string = randomUUID()) {
+  private async executeTurn(chosen: Agent, selected: Note[], instruction: string, assistant: (update: AgentUpdate) => void, options: RunOptions = {}, requestId: string = randomUUID(), attachments: Attachment[] = []) {
     const profile = this.agentProfile(chosen), agent = { value: chosen, label: profile.name };
     this.busy = true; this.ui.refresh();
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `${agent.label} · ${this.task?.sessions?.[agent.value] ? 'Continue Session' : 'Revise Paper'}` }, async (progress, token) => {
@@ -926,12 +1008,21 @@ export class Paper {
           if (imageBytes > 6 * 1024 * 1024) throw new Error('The selected PDF screenshots exceed 6 MiB. Send the annotations in smaller batches.');
           const target = path.join(this.task.dir, 'images', note.id + '.png'); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, bytes); images.push(target);
         }
+        const files: string[] = [];
+        for (const attachment of attachments) {
+          const file = path.resolve(this.root, attachment.path);
+          if (!inside(this.root, file)) throw new Error('The attachment path is outside the current paper project.');
+          await fs.access(file);
+          if (isImageFile(file)) images.push(file); else files.push(file);
+        }
         this.showProposal(true); this.both({ type: 'hasTask', value: true }); this.ui.refresh();
         const feedback = this.review?.files.flatMap(f => f.edits.filter(e => e.decision !== 'pending').map(e => `${e.decision}: ${f.file}:${e.beforeLine} ${JSON.stringify(e.removed)} -> ${JSON.stringify(e.inserted)}`)).join('\n') || '';
         this.log(`\n=== ${agent.label} · ${this.task.id} · ${images.length} images ===\n`);
-        const agentInstruction = profile.type === 'claude' && isClaudeSlashCommand(instruction) ? instruction
-          : `${instruction}\n\nCurrent manuscript updates:\n${this.conversation.value.contextUpdates.join('\n')}\n\nAuthor's prior review decisions:\n${feedback}`;
-        this.run = runAgent(agent.value, profile.command, this.task, selected, agentInstruction, s => this.log(s), images, assistant, profile, options);
+        const agentInstruction = profile.type === 'claude' && isClaudeSlashCommand(instruction) ? [instruction, ...files.map(file => JSON.stringify(file))].join(' ')
+          : `${instruction}${files.length ? `\n\nAttached files:\n${files.map(file => `- ${file}`).join('\n')}` : ''}\n\nCurrent manuscript updates:\n${this.conversation.value.contextUpdates.join('\n')}\n\nAuthor's prior review decisions:\n${feedback}`;
+        const permission = options.permission || await settingsPermission(profile, this.root);
+        this.log(`Permission mode: ${permission}${options.permission ? '' : ' (from settings)'}\n`);
+        this.run = runAgent(agent.value, profile.command, this.task, selected, agentInstruction, s => this.log(s), images, assistant, profile, { ...options, permission });
         progress.report({ message: 'Reading annotations and screenshots, and editing source files.' }); await this.run.done; succeeded = true;
         this.conversation.value.task = this.task; this.conversation.value.contextUpdates = []; await this.saveConversation();
         await this.context.workspaceState.update(this.key, this.task);

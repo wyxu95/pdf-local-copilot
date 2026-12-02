@@ -1,8 +1,36 @@
 import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { AgentProfile } from './agents';
-import { agentEnvironment } from './agent';
+import { agentEnvironment, isClaudeSlashCommand } from './agent';
 import { launch, localEnvironment, terminate } from './process';
+
+export interface SlashCommand { name: string; description: string; argumentHint?: string }
+
+// The CLI answers the SDK initialize request with its commands and skills without starting a model turn.
+export async function claudeSlashCommands(profile: AgentProfile, cwd: string): Promise<SlashCommand[]> {
+  const child = launch(profile.command, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'], cwd, agentEnvironment('claude', profile.claude_config_dir));
+  const reader = createInterface({ input: child.stdout });
+  child.stdin.on('error', () => { /* The CLI may exit before reading the request. */ });
+  child.stderr.resume();
+  try {
+    return await new Promise<SlashCommand[]>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Claude Code did not list its commands.')), 20000);
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('close', () => { clearTimeout(timer); reject(new Error('Claude Code exited before listing its commands.')); });
+      reader.on('line', line => {
+        try {
+          const message = JSON.parse(line);
+          if (message.type !== 'control_response' || message.response?.request_id !== 'commands') return;
+          clearTimeout(timer);
+          const commands: unknown = message.response.response?.commands;
+          resolve((Array.isArray(commands) ? commands : []).filter(command => typeof command?.name === 'string' && isClaudeSlashCommand('/' + command.name))
+            .map(command => ({ name: command.name, description: String(command.description || ''), argumentHint: command.argumentHint || undefined })));
+        } catch {}
+      });
+      child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'commands', request: { subtype: 'initialize' } }) + '\n');
+    });
+  } finally { reader.close(); await terminate(child); }
+}
 
 export function claudeAuthStatus(profile: AgentProfile, cwd: string) {
   const env = { ...localEnvironment(), ...agentEnvironment('claude', profile.claude_config_dir) };

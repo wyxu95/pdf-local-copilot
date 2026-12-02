@@ -47,8 +47,19 @@ if (args.join(' ') === 'auth status --json') {
     else process.exitCode = 1;
     reader.close();
   });
+} else if (args.join(' ') === '-p --input-format stream-json --output-format stream-json --verbose') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const message = JSON.parse(line);
+    if (message.request?.subtype === 'initialize') console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [
+      { name: 'compact', description: 'Free up context by summarizing the conversation so far', argumentHint: '<optional custom summarization instructions>' },
+      { name: 'review-paper', description: 'Review the manuscript (user)', argumentHint: '' }
+    ] } } }));
+  });
 } else process.exitCode = 1;
 `, { mode: 0o755 });
+// VS Code's own file dialog lets the UI check drive Paper Chat's Add Files button.
+await mkdir(path.join(root, 'output/host/profile/User'), { recursive: true });
+await writeFile(path.join(root, 'output/host/profile/User/settings.json'), JSON.stringify({ 'files.simpleDialog.enable': true }));
 await build({ entryPoints: [path.join(root, 'test/host-suite.ts')], outfile: path.join(root, 'output/host/suite.cjs'), bundle: true, platform: 'node', external: ['vscode'], format: 'cjs' });
 const args = [path.join(root, 'output/host/paper'), '--disable-workspace-trust', '--skip-welcome', '--skip-release-notes', '--remote-debugging-port=9339', '--user-data-dir=' + path.join(root, 'output/host/profile'), '--extensions-dir=' + path.join(root, 'output/host/extensions')];
 if (process.env.PDF_COPILOT_VSIX) {

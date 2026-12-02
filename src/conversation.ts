@@ -10,13 +10,15 @@ import type { AgentActivity } from './agent-output';
 export interface ChatMessage {
   id: string; role: 'user' | 'assistant' | 'system'; text: string;
   notes?: { id: string; page: number; comment: string }[];
+  attachments?: { name: string }[];
   activities?: AgentActivity[];
   status?: 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 }
-export interface QueuedTurn { id: string; agent: Agent; instruction: string; notes: Note[]; assistantId: string; options?: RunOptions }
+export interface Attachment { id: string; name: string; path: string }
+export interface QueuedTurn { id: string; agent: Agent; instruction: string; notes: Note[]; assistantId: string; options?: RunOptions; attachments?: Attachment[] }
 export interface Conversation {
   version: 1; id: string; agent: Agent; messages: ChatMessage[]; queue: QueuedTurn[];
-  paused: boolean; draft: string; selectedNotes: string[]; selectedEdits?: string[]; task?: Task; activeTurn?: QueuedTurn; contextUpdates: string[]; agentProfile?: AgentProfile; runOptions?: RunOptions;
+  paused: boolean; draft: string; selectedNotes: string[]; selectedEdits?: string[]; task?: Task; activeTurn?: QueuedTurn; contextUpdates: string[]; agentProfile?: AgentProfile; runOptions?: RunOptions; attachments?: Attachment[];
 }
 export class ConversationStore {
   value: Conversation;

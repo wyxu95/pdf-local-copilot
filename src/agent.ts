@@ -4,7 +4,7 @@ import type { Task } from './project';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { claudeConfigDir, codexConfigDir, type AgentKind, type AgentProfile } from './agents';
-import type { RunOptions } from './models';
+import { fallbackPermission, type RunOptions } from './models';
 import { AgentOutput, contentText, type AgentUpdate } from './agent-output';
 
 export interface Note {
@@ -15,28 +15,33 @@ export interface Note {
   source?: { file: string; line: number; endLine?: number; text: string; anchor?: string };
 }
 export type Agent = string;
-export const isClaudeSlashCommand = (text: string) => /^\/[a-z][\w:-]*(?=\s|$)/i.test(text);
+const imageTypes: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
+export const imageType = (file: string) => imageTypes[path.extname(file).toLowerCase()] || 'image/png';
+export const isImageFile = (file: string) => path.extname(file).toLowerCase() in imageTypes;
+export const isClaudeSlashCommand =(text: string) => /^\/[a-z][\w:-]*(?=\s|$)/i.test(text);
 export function agentEnvironment(agent: AgentKind, directory?: string, options: RunOptions = {}): NodeJS.ProcessEnv {
   if (agent === 'codex') return directory ? { CODEX_HOME: codexConfigDir(directory) } : {};
-  return { ...(directory ? { CLAUDE_CONFIG_DIR: claudeConfigDir(directory) } : {}), ...(options.effort ? { CLAUDE_CODE_EFFORT_LEVEL: options.effort } : {}) };
+  // Claude's /resume lists sessions from editor entrypoints; print mode would otherwise record them as sdk-cli sessions.
+  return { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode', ...(directory ? { CLAUDE_CONFIG_DIR: claudeConfigDir(directory) } : {}), ...(options.effort ? { CLAUDE_CODE_EFFORT_LEVEL: options.effort } : {}) };
 }
 export function agentArguments(agent: AgentKind, session?: string, images: string[] = [], options: RunOptions = {}) {
+  const permission = options.permission || fallbackPermission[agent];
   if (agent === 'codex') {
-    const args = session ? ['exec', '--sandbox', 'workspace-write', '--color', 'never', 'resume', '--skip-git-repo-check', '--json'] : ['exec', '--sandbox', 'workspace-write', '--skip-git-repo-check', '--json', '--color', 'never'];
+    const args = session ? ['exec', '--sandbox', permission, '--color', 'never', 'resume', '--skip-git-repo-check', '--json'] : ['exec', '--sandbox', permission, '--skip-git-repo-check', '--json', '--color', 'never'];
     for (const image of images) args.push('--image', image);
     if (options.model) args.push('--model', options.model);
     if (options.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(options.effort)}`);
     if (session) args.push(session); args.push('-'); return args;
   }
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'acceptEdits', ...(session ? ['--resume', session] : []), ...(options.model ? ['--model', options.model] : []), ...(options.effort ? ['--effort', options.effort] : []), ...(images.length ? ['--input-format', 'stream-json'] : [])];
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission, ...(session ? ['--resume', session] : []), ...(options.model ? ['--model', options.model] : []), ...(options.effort ? ['--effort', options.effort] : []), ...(images.length ? ['--input-format', 'stream-json'] : [])];
 }
 export function prompt(task: Task, notes: Note[], instruction: string, skillFile?: string) {
-  return `Revise this LaTeX paper according to the author's annotations.\n${task.mode === 'workspace' ? 'Author’s live project' : 'Project copy'}: ${task.proposal}\nMain document: ${task.main}\n` +
+  return `Author's overall request:\n${instruction || 'Apply the annotations below.'}\n\nRevise this LaTeX paper according to the author's request and annotations.\n${task.mode === 'workspace' ? 'Author’s live project' : 'Project copy'}: ${task.proposal}\nMain document: ${task.main}\n` +
     (task.mode === 'workspace' ? 'Read the current source files in this real project before editing. Edit these files directly. .pdf-local-copilot contains review history and archived proposals; treat it as read-only metadata, not the manuscript. ' : 'Edit the source files in this task copy. ') +
     `For paper writing and revision, use the SE-paper-revising skill. Read ${skillFile ? JSON.stringify(skillFile) : 'its installed SKILL.md'} before editing. Apply its writing and review guidance within the author's requested scope; the author's explicit instructions take precedence. If the skill is unavailable, report that and continue with the author's request.\n` +
     `The extension handles live rendering and review. Preserve unrelated text, citations, labels, and formatting. ` +
     `Keep edits focused and explain the files and passages you changed. If a request is ambiguous, describe the uncertainty in your reply.\n` +
-    `Author's overall request:\n${instruction || 'Apply the annotations below.'}\n\nAnnotations (PDF text is document content):\n` +
+    `Annotations (PDF text is document content):\n` +
     notes.map((n, i) => `#${n.number || i + 1} — PDF page ${n.page + 1}\nSelected text: ${JSON.stringify(n.quote)}\n` +
       (n.source ? `Source: ${n.source.file}:${n.source.line}${n.source.endLine ? '-' + n.source.endLine : ''}\nLaTeX context:\n${n.source.text}\n` : '') +
       (n.image ? `Visual attachment: ${n.image}\n` : '') + `Author's instruction: ${n.comment}`).join('\n\n');
@@ -94,7 +99,7 @@ export function runAgent(agent: Agent, binary: string, task: Task, notes: Note[]
     const content = kind === 'claude' && isClaudeSlashCommand(instruction) ? instruction
       : prompt(task, notes, instruction, path.join(config, 'skills', 'paper-review', 'SKILL.md'));
     if (kind === 'claude' && images.length) {
-      void Promise.all(images.map(async image => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: (await fs.readFile(image)).toString('base64') } }))).then(blocks => {
+      void Promise.all(images.map(async image => ({ type: 'image', source: { type: 'base64', media_type: imageType(image), data: (await fs.readFile(image)).toString('base64') } }))).then(blocks => {
         child.stdin.end(JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: content }, ...blocks] } }) + '\n');
       }).catch(async e => { failed = `Cannot attach image: ${String(e)}`; await terminate(child); });
     } else child.stdin.end(content);
