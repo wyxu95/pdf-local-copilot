@@ -13,7 +13,10 @@ function run(argv) {
   const app = $.NSApplication.sharedApplication; app.setActivationPolicy(1); app.finishLaunching;
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(argv[0]));
   if (doc.isNil()) throw new Error('Cannot read ' + argv[0]);
-  const operation = doc.printOperationForPrintInfoScalingModeAutoRotate($.NSPrintInfo.sharedPrintInfo, 2, true);
+  const info = $.NSPrintInfo.sharedPrintInfo.copy;
+  const preferred = argv[2];
+  if (preferred && $.NSPrinter.printerNames.containsObject($(preferred))) info.printer = $.NSPrinter.printerWithName($(preferred));
+  const operation = doc.printOperationForPrintInfoScalingModeAutoRotate(info, 2, true);
   operation.jobTitle = $(argv[1]); app.activateIgnoringOtherApps(true);
   return operation.runOperation ? 'printed' : 'cancelled';
 }`;
@@ -22,7 +25,8 @@ function run(argv) {
 // so the local browser opens it through a forwarded one-time URL and prints from there.
 export async function printPdf(pdf: string) {
   if (!vscode.env.remoteName && process.platform === 'darwin') {
-    await new Promise<void>((resolve, reject) => execFile('osascript', ['-l', 'JavaScript', '-e', macPrintScript, pdf, path.basename(pdf)],
+    const printer = vscode.workspace.getConfiguration('pdfLocal').get<string>('macPrinter', '');
+    await new Promise<void>((resolve, reject) => execFile('osascript', ['-l', 'JavaScript', '-e', macPrintScript, pdf, path.basename(pdf), printer],
       (error, stdout, stderr) => error ? reject(new Error(`Could not print ${path.basename(pdf)}: ${stderr.split('\n').find(line => line.includes('Error')) || error.message}`)) : resolve()));
     return;
   }

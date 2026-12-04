@@ -15,12 +15,16 @@ if (current !== revision) {
   if (dirty.trim()) throw new Error('Native source has local changes at another revision. Preserve them before building.');
   run('git', ['fetch', 'https://github.com/DominikPeters/texpresso.git', revision]); run('git', ['checkout', '--detach', revision]);
 }
-for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch', 'texpresso-print.patch']) {
+const printCache = path.join(root, 'scripts', 'texpresso-print-cache.patch');
+const cacheApplied = spawnSync('git', ['apply', '--reverse', '--check', printCache], { cwd: source }).status === 0;
+for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch', 'texpresso-print.patch', 'texpresso-print-cache.patch']) {
   const patch = path.join(root, 'scripts', name);
-  const check = spawnSync('git', ['apply', '--check', patch], { cwd: source, encoding: 'utf8' });
-  if (check.status === 0) run('git', ['apply', patch]);
+  // The cache patch revises the original print implementation in main.c.
+  const options = cacheApplied && name === 'texpresso-print.patch' ? ['--exclude=src/frontend/main.c'] : [];
+  const check = spawnSync('git', ['apply', ...options, '--check', patch], { cwd: source, encoding: 'utf8' });
+  if (check.status === 0) run('git', ['apply', ...options, patch]);
   else {
-    const applied = spawnSync('git', ['apply', '--reverse', '--check', patch], { cwd: source, encoding: 'utf8' });
+    const applied = spawnSync('git', ['apply', ...options, '--reverse', '--check', patch], { cwd: source, encoding: 'utf8' });
     if (applied.status !== 0) throw new Error(`Native patch ${name} does not match the checkout. Preserve local edits before rebuilding.\n${check.stderr}`);
   }
 }

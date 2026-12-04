@@ -1,0 +1,133 @@
+diff --git a/src/frontend/main.c b/src/frontend/main.c
+index ba944e9..c12973a 100644
+--- a/src/frontend/main.c
++++ b/src/frontend/main.c
+@@ -121,6 +121,7 @@ typedef struct {
+   txp_preview preview;
+   int source_request;
+   struct { int request, sequence; char path[4097]; } print;
++  struct { fz_buffer *pdf; int revision, sequence; } print_cache;
+   struct {
+     bool queued, active, held;
+     int request, revision, sequence, offset;
+@@ -174,36 +175,57 @@ static bool document_complete(txp_engine *engine)
+ }
+ 
+ 
++static bool current_print_pdf(ui_state *ui)
++{
++  return ui->print_cache.pdf && ui->print_cache.revision == ui->preview.revision &&
++         ui->print_cache.sequence == ui->preview.sequence;
++}
++
++static void prepare_print_pdf(fz_context *ctx, ui_state *ui)
++{
++  if (current_print_pdf(ui)) return;
++  int pages = send(page_count, ui->eng);
++  if (!document_complete(ui->eng) || pages < 1)
++    fz_throw(ctx, FZ_ERROR_GENERIC, "Typesetting did not produce a complete document");
++  fz_document_writer *writer = NULL;
++  fz_display_list *list = NULL;
++  fz_buffer *pdf = fz_new_buffer(ctx, 4096);
++  fz_var(writer); fz_var(list);
++  fz_try(ctx) {
++    writer = fz_new_pdf_writer_with_output(ctx, fz_new_output_with_buffer(ctx, pdf), NULL);
++    for (int page = 0; page < pages; page++) {
++      list = send(render_page, ui->eng, ctx, page);
++      fz_device *dev = fz_begin_page(ctx, writer, fz_bound_display_list(ctx, list));
++      fz_run_display_list(ctx, list, dev, fz_identity, fz_infinite_rect, NULL);
++      fz_end_page(ctx, writer);
++      fz_drop_display_list(ctx, list);
++      list = NULL;
++    }
++    fz_close_document_writer(ctx, writer);
++  }
++  fz_always(ctx) {
++    fz_drop_display_list(ctx, list);
++    fz_drop_document_writer(ctx, writer);
++  }
++  fz_catch(ctx) { fz_drop_buffer(ctx, pdf); fz_rethrow(ctx); }
++  fz_drop_buffer(ctx, ui->print_cache.pdf);
++  ui->print_cache.pdf = pdf;
++  ui->print_cache.revision = ui->preview.revision;
++  ui->print_cache.sequence = ui->preview.sequence;
++}
++
+ static void print_document(fz_context *ctx, ui_state *ui)
+ {
+   if (!ui->print.request) return;
+   if (ui->print.sequence != ui->preview.sequence) {
+     printf("[\"preview-cancelled\",%d]\n", ui->print.request);
+   } else {
+-    if (send(get_status, ui->eng) != DOC_TERMINATED) return;
+-    fz_document_writer *writer = NULL;
+-    fz_display_list *list = NULL;
+-    fz_var(writer); fz_var(list);
++    if (!current_print_pdf(ui) && send(get_status, ui->eng) != DOC_TERMINATED) return;
+     fz_try(ctx) {
+-      int pages = send(page_count, ui->eng);
+-      if (!document_complete(ui->eng) || pages < 1)
+-        fz_throw(ctx, FZ_ERROR_GENERIC, "Typesetting did not produce a complete document");
+-      writer = fz_new_document_writer(ctx, ui->print.path, "pdf", NULL);
+-      for (int page = 0; page < pages; page++) {
+-        list = send(render_page, ui->eng, ctx, page);
+-        fz_device *dev = fz_begin_page(ctx, writer, fz_bound_display_list(ctx, list));
+-        fz_run_display_list(ctx, list, dev, fz_identity, fz_infinite_rect, NULL);
+-        fz_end_page(ctx, writer);
+-        fz_drop_display_list(ctx, list);
+-        list = NULL;
+-      }
+-      fz_close_document_writer(ctx, writer);
++      prepare_print_pdf(ctx, ui);
++      fz_save_buffer(ctx, ui->print_cache.pdf, ui->print.path);
+       printf("[\"preview-printed\",%d]\n", ui->print.request);
+     }
+-    fz_always(ctx) {
+-      fz_drop_display_list(ctx, list);
+-      fz_drop_document_writer(ctx, writer);
+-    }
+     fz_catch(ctx) {
+       fprintf(stderr, "[print] %s\n", fz_caught_message(ctx));
+       printf("[\"preview-error\",%d,\"Could not export the current preview. See the engine log.\"]\n", ui->print.request);
+@@ -1741,11 +1763,21 @@ bool texpresso_main(struct persistent_state *ps)
+       // Convergence may replace a successful EOF with a fresh worker before
+       // the normal state publication below. Publish that pass's total first,
+       // so clients can retain it while auxiliary references settle.
+-      if (ps->headless && !ui->prepare.held && send(is_finishing, ui->eng)
+-          && document_complete(ui->eng))
++      bool finishing_pass = ps->headless && !ui->prepare.held && send(is_finishing, ui->eng)
++                           && document_complete(ui->eng);
++      if (finishing_pass) {
+         txp_preview_state(&ui->preview, send(page_count, ui->eng),
+                           ui->preview.background ? ui->preview.foreground_page : ui->page, true);
++        // Keep the printable pages before convergence restores an editing checkpoint.
++        fz_try(ps->ctx) { prepare_print_pdf(ps->ctx, ui); }
++        fz_catch(ps->ctx) { fprintf(stderr, "[print] %s\n", fz_caught_message(ps->ctx)); }
++      }
+       if (!ui->prepare.held) send(finish_convergence, ui->eng, ps->ctx);
++      if (finishing_pass && txp_engine_completed_page_count(ui->eng) < 0) {
++        // The next pass uses new auxiliary inputs under the same source sequence.
++        fz_drop_buffer(ps->ctx, ui->print_cache.pdf);
++        ui->print_cache.pdf = NULL;
++      }
+       resolve_forward(ps, ui);
+       print_document(ps->ctx, ui);
+       int after_page_count = send(page_count, ui->eng);
+@@ -1840,7 +1872,8 @@ bool texpresso_main(struct persistent_state *ps)
+ 
+         bool rerun_eligible = ps->rerun_enabled
+                               && rerun_count < MAX_RERUNS
+-                              && aux_ready;
++                              && (aux_ready || (ps->headless && !ps->paused &&
++                                                !ui->prepare.held && unfinished_source));
+         txp_activity_sample wait_start = {0};
+         if (txp_activity_enabled()) wait_start = txp_activity_clock();
+         if (startup_wait)
+@@ -2163,6 +2196,7 @@ bool texpresso_main(struct persistent_state *ps)
+   fz_drop_buffer(ps->ctx, ui->preview.foreground_annotations);
+   fz_drop_display_list(ps->ctx, ui->preview.background_list);
+   txp_preview_drop_cache(ps->ctx, &ui->preview);
++  fz_drop_buffer(ps->ctx, ui->print_cache.pdf);
+   fz_drop_pixmap(ps->ctx, ui->preview.previous_png);
+   txp_renderer_free(ps->ctx, ui->doc_renderer);
+   send(destroy, ui->eng, ps->ctx);

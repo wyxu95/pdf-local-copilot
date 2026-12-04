@@ -64,6 +64,9 @@ test('real TeXpresso renders text, resolves SyncTeX, prints unsaved edits and re
     await fs.writeFile(main, source.replace('Initial passage', 'Disk revision'));
     preview.rescan();
     const disk = await next(f => f.header.sequence > unsaved.header.sequence && text(f).includes('Disk revision'));
+    const diskPages = await printedPages();
+    assert.equal(diskPages.length, 1);
+    assert.match(diskPages[0], /Disk revision/);
     await fs.mkdir('output', { recursive: true }); await fs.writeFile('output/native-page.png', disk.bytes);
     assert.deepEqual(errors, []);
   } finally { await preview.stop(); await fs.rm(dir, { recursive: true, force: true }); }
