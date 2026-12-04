@@ -15,7 +15,7 @@ if (current !== revision) {
   if (dirty.trim()) throw new Error('Native source has local changes at another revision. Preserve them before building.');
   run('git', ['fetch', 'https://github.com/DominikPeters/texpresso.git', revision]); run('git', ['checkout', '--detach', revision]);
 }
-for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch']) {
+for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch', 'texpresso-print.patch']) {
   const patch = path.join(root, 'scripts', name);
   const check = spawnSync('git', ['apply', '--check', patch], { cwd: source, encoding: 'utf8' });
   if (check.status === 0) run('git', ['apply', patch]);

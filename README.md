@@ -77,7 +77,7 @@ rendered line width. Wide content scrolls horizontally within a narrow editor.
 The preview region is rendered again at the display's pixel density, including
 Retina screens. Zooming creates a sharper render at the new size.
 
-Press **Ctrl+P** in the PDF view (or run **Paper Copilot: Print PDF**, also in the PDF context menu) to print. The extension builds the PDF from the saved files first. On a Mac, the macOS print panel opens directly, with page previews, printer, and page range. In a Remote SSH window, the PDF opens in your local browser through a forwarded link, ready to print.
+Click the printer in the PDF title bar or press **Ctrl+P** to print the current preview. The printout includes all pages and any unsaved edits shown in the live preview. The same **Paper Copilot: Print PDF** command is available in the PDF context menu. On a Mac, the macOS print panel opens directly, with page previews, printer, and page range. In a Remote SSH window, the PDF opens in your local browser through a forwarded link, ready to print.
 
 ## Build and install
 

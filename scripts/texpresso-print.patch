@@ -1,0 +1,147 @@
+diff --git a/src/frontend/driver.c b/src/frontend/driver.c
+index 2766633..af8e3c5 100644
+--- a/src/frontend/driver.c
++++ b/src/frontend/driver.c
+@@ -269,7 +269,7 @@ int main(int argc, const char **argv)
+ 
+   if (capabilities)
+   {
+-    printf("{\"previewProtocol\":1,\"maxPreviewPixels\":%d,\"codecs\":[\"png\",\"svg\"],\"synctex\":true,\"regions\":true,\"links\":true,\"adaptiveRendering\":true,\"pngPatches\":true,\"backgroundRendering\":true,\"prepareEdit\":true,\"requestLifecycle\":true,\"pngCompression\":%s}\n", TXP_PREVIEW_MAX_PIXELS, TXP_PNG_COMPRESSION);
++    printf("{\"previewProtocol\":1,\"printPdf\":true,\"maxPreviewPixels\":%d,\"codecs\":[\"png\",\"svg\"],\"synctex\":true,\"regions\":true,\"links\":true,\"adaptiveRendering\":true,\"pngPatches\":true,\"backgroundRendering\":true,\"prepareEdit\":true,\"requestLifecycle\":true,\"pngCompression\":%s}\n", TXP_PREVIEW_MAX_PIXELS, TXP_PNG_COMPRESSION);
+     return 0;
+   }
+   if (headless && protocol != EDITOR_JSON)
+diff --git a/src/frontend/editor.c b/src/frontend/editor.c
+index 3d61bb1..b180212 100644
+--- a/src/frontend/editor.c
++++ b/src/frontend/editor.c
+@@ -536,6 +536,18 @@ bool editor_parse(fz_context *ctx,
+     }
+     *out = (struct editor_command){.tag = EDIT_PREVIEW_CANCEL, .preview_cancel = {a[0], a[1]}};
+   }
++  else if (strcmp(verb, "preview-print") == 0)
++  {
++    if (len != 4) goto arity;
++    int request, sequence;
++    val path = val_array_get(ctx, stack, command, 3);
++    if (!int_arg(ctx, val_array_get(ctx, stack, command, 1), &request) || request <= 0 ||
++        !int_arg(ctx, val_array_get(ctx, stack, command, 2), &sequence) || sequence < 0 ||
++        !val_is_string(path) || !val_string_length(ctx, stack, path) ||
++        val_string_length(ctx, stack, path) > 4096) goto arguments;
++    *out = (struct editor_command){.tag = EDIT_PREVIEW_PRINT,
++      .preview_print = {request, sequence, val_string(ctx, stack, path)}};
++  }
+   else if (strcmp(verb, "preview-destination") == 0)
+   {
+     if (len != 4) goto arity;
+diff --git a/src/frontend/editor.h b/src/frontend/editor.h
+index 429b3cb..951b2de 100644
+--- a/src/frontend/editor.h
++++ b/src/frontend/editor.h
+@@ -45,6 +45,7 @@ enum EDITOR_COMMAND
+   EDIT_PREVIEW_INVERSE,
+   EDIT_PREVIEW_BARRIER,
+   EDIT_PREVIEW_DESTINATION,
++  EDIT_PREVIEW_PRINT,
+ };
+ 
+ struct editor_change
+@@ -152,6 +153,7 @@ struct editor_command
+     struct { int revision, sequence, page; float x, y; } preview_inverse;
+     struct { int sequence; } preview_barrier;
+     struct { int revision, sequence; const char *name; } preview_destination;
++    struct { int request, sequence; const char *path; } preview_print;
+   };
+ };
+ 
+diff --git a/src/frontend/main.c b/src/frontend/main.c
+index 8baf316..ba944e9 100644
+--- a/src/frontend/main.c
++++ b/src/frontend/main.c
+@@ -120,6 +120,7 @@ typedef struct {
+   bool advancing;
+   txp_preview preview;
+   int source_request;
++  struct { int request, sequence; char path[4097]; } print;
+   struct {
+     bool queued, active, held;
+     int request, revision, sequence, offset;
+@@ -173,6 +174,44 @@ static bool document_complete(txp_engine *engine)
+ }
+ 
+ 
++static void print_document(fz_context *ctx, ui_state *ui)
++{
++  if (!ui->print.request) return;
++  if (ui->print.sequence != ui->preview.sequence) {
++    printf("[\"preview-cancelled\",%d]\n", ui->print.request);
++  } else {
++    if (send(get_status, ui->eng) != DOC_TERMINATED) return;
++    fz_document_writer *writer = NULL;
++    fz_display_list *list = NULL;
++    fz_var(writer); fz_var(list);
++    fz_try(ctx) {
++      int pages = send(page_count, ui->eng);
++      if (!document_complete(ui->eng) || pages < 1)
++        fz_throw(ctx, FZ_ERROR_GENERIC, "Typesetting did not produce a complete document");
++      writer = fz_new_document_writer(ctx, ui->print.path, "pdf", NULL);
++      for (int page = 0; page < pages; page++) {
++        list = send(render_page, ui->eng, ctx, page);
++        fz_device *dev = fz_begin_page(ctx, writer, fz_bound_display_list(ctx, list));
++        fz_run_display_list(ctx, list, dev, fz_identity, fz_infinite_rect, NULL);
++        fz_end_page(ctx, writer);
++        fz_drop_display_list(ctx, list);
++        list = NULL;
++      }
++      fz_close_document_writer(ctx, writer);
++      printf("[\"preview-printed\",%d]\n", ui->print.request);
++    }
++    fz_always(ctx) {
++      fz_drop_display_list(ctx, list);
++      fz_drop_document_writer(ctx, writer);
++    }
++    fz_catch(ctx) {
++      fprintf(stderr, "[print] %s\n", fz_caught_message(ctx));
++      printf("[\"preview-error\",%d,\"Could not export the current preview. See the engine log.\"]\n", ui->print.request);
++    }
++  }
++  ui->print.request = 0;
++}
++
+ static bool need_advance(fz_context *ctx, ui_state *ui)
+ {
+   if (ui->preview.destination[0]) {
+@@ -188,7 +227,7 @@ static bool need_advance(fz_context *ctx, ui_state *ui)
+   if (send(get_status, ui->eng) != DOC_RUNNING)
+     return false;
+ 
+-  if (send(is_finishing, ui->eng))
++  if (ui->print.request || send(is_finishing, ui->eng))
+     return true;
+ 
+   int need = send(page_count, ui->eng) <= ui->page;
+@@ -1328,6 +1367,16 @@ static void interpret_command(struct persistent_state *ps,
+       }
+       break;
+ 
++    case EDIT_PREVIEW_PRINT:
++      if (ps->headless) {
++        if (ui->print.request)
++          printf("[\"preview-cancelled\",%d]\n", ui->print.request);
++        ui->print.request = cmd.preview_print.request;
++        ui->print.sequence = cmd.preview_print.sequence;
++        snprintf(ui->print.path, sizeof ui->print.path, "%s", cmd.preview_print.path);
++      }
++      break;
++
+     case EDIT_PREVIEW_DESTINATION:
+       if (ps->headless && cmd.preview_destination.revision == ui->preview.revision &&
+           cmd.preview_destination.sequence == ui->preview.sequence) {
+@@ -1698,6 +1747,7 @@ bool texpresso_main(struct persistent_state *ps)
+                           ui->preview.background ? ui->preview.foreground_page : ui->page, true);
+       if (!ui->prepare.held) send(finish_convergence, ui->eng, ps->ctx);
+       resolve_forward(ps, ui);
++      print_document(ps->ctx, ui);
+       int after_page_count = send(page_count, ui->eng);
+       if (ps->headless && !ui->prepare.held)
+       {

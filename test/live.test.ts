@@ -6,7 +6,7 @@ import os from 'node:os';
 import { LivePreview } from '../src/live';
 import type { Frame } from '../src/protocol';
 
-test('real TeXpresso renders text, resolves SyncTeX, applies unsaved edits and disk rescans', { timeout: 60000 }, async () => {
+test('real TeXpresso renders text, resolves SyncTeX, prints unsaved edits and rescans disk changes', { timeout: 60000 }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-native-'));
   const main = path.join(dir, 'main.tex');
   const source = '\\documentclass{article}\n\\begin{document}\nInitial passage for live annotation.\n\\end{document}\n';
@@ -34,8 +34,30 @@ test('real TeXpresso renders text, resolves SyncTeX, applies unsaved edits and d
     const point = await preview.position(main, 3); assert.equal(point.page, 0);
     const crop = await preview.capture(0, [c[1] - 2, c[2] - 2, c[3] + 80, c[4] + 2]);
     assert.equal(crop.bytes.subarray(1, 4).toString(), 'PNG'); assert.ok(crop.header.bounds[2] - crop.header.bounds[0] < 100);
-    preview.update(main, source.replace('Initial passage', 'Unsaved revision'));
+    const printed = path.join(dir, 'print.pdf');
+    async function printedPages() {
+      await preview.exportPdf(printed);
+      const copy = new LivePreview(path.resolve('native/texpresso'), dir, main, {
+        frame: () => {}, state: () => {}, log: () => {}, error: e => errors.push(e)
+      }, { pdf: printed });
+      try {
+        await copy.start();
+        const firstPage = await copy.readPage(0);
+        const pages = [text(firstPage)];
+        for (let i = 1; i < copy.snapshot().pages; i++) pages.push(text(await copy.readPage(i)));
+        return pages;
+      } finally { await copy.stop(); }
+    }
+    const originalPages = await printedPages();
+    assert.equal(originalPages.length, 1);
+    assert.match(originalPages[0], /Initial passage/);
+    preview.update(main, source.replace('Initial passage', 'Unsaved revision').replace('\\end{document}', '\\newpage\nAdded print page.\n\\end{document}'));
     const unsaved = await next(f => f.header.sequence > first.header.sequence && text(f).includes('Unsaved revision'));
+    const pages = await printedPages();
+    assert.equal(pages.length, 2);
+    assert.match(pages[0], /Unsaved revision/);
+    assert.doesNotMatch(pages[0], /Initial passage/);
+    assert.match(pages[1], /Added print page/);
     assert.equal(await fs.readFile(main, 'utf8'), source);
     await assert.rejects(preview.locate(first.header, 100, 100), /preview is updating/i);
     preview.closeBuffer(main);

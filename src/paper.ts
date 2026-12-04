@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { LivePreview, type PagePoint } from './live';
 import type { Frame, FrameHeader } from './protocol';
@@ -431,18 +432,15 @@ export class Paper {
     this.buildTimers.set(side, setTimeout(() => { if (!this.disposed) void this.rebuild(side, false).catch(e => this.log(String(e) + '\n')); }, 800));
   }
   async printPdf() {
-    const build = this.currentSide === 'after' && this.afterBuild ? this.afterBuild : this.beforeBuild;
-    if (!build) throw new Error('The paper is still starting. Please retry shortly.');
-    if (this.dirtyProjectDocument()) vscode.window.setStatusBarMessage('Printing the saved files; unsaved edits are not included.', 8000);
-    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Building the PDF for printing…' }, async () => {
-      try { await this.buildNow(build); }
-      catch (error) {
-        try { await fs.access(build.pdf); } catch { throw error; }
-        this.log(`Printing the last successful build: ${String(error)}\n`);
-        void vscode.window.showWarningMessage('The latest build failed, so the last successful PDF will be printed.');
-      }
-    });
-    await printPdf(build.pdf);
+    const side = this.proposalPanel?.active ? 'after' : this.panel.active ? this.mainViewSide : this.currentSide;
+    const preview = side === 'after' ? this.after : this.before;
+    if (!preview) throw new Error('The paper is still starting. Please retry shortly.');
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-copilot-print-'));
+    const pdf = path.join(directory, path.parse(preview.main).name + '.pdf');
+    try {
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Preparing the current preview for printing…' }, () => preview.exportPdf(pdf));
+      await printPdf(pdf);
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
   }
   async rebuild(side: 'before' | 'after' = this.currentSide, notify = true) {
     const build = side === 'before' ? this.beforeBuild : this.afterBuild, preview = side === 'before' ? this.before : this.after;

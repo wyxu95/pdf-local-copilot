@@ -1,6 +1,6 @@
 # TeXpresso source integration
 
-The extension uses a pinned source checkout and five small patches, managed by
+The extension uses a pinned source checkout and six patches, managed by
 [`scripts/build-native.mjs`](../scripts/build-native.mjs).
 
 On macOS, the build driver links SDL2 through Homebrew's shared library path and
@@ -13,12 +13,13 @@ installations provide this path.
 - Headless/VS Code base: <https://github.com/DominikPeters/texpresso/tree/vscode>
 - Pinned revision: `df8b0941ef19b36377014d18a9a264f3591280b1`
 - Local source directory: `vendor/texpresso/`
-- Local changes: [`scripts/texpresso-text-layer.patch`](../scripts/texpresso-text-layer.patch), [`scripts/texpresso-pdf-links.patch`](../scripts/texpresso-pdf-links.patch), [`scripts/texpresso-link-geometry.patch`](../scripts/texpresso-link-geometry.patch), [`scripts/texpresso-unicode.patch`](../scripts/texpresso-unicode.patch), and [`scripts/texpresso-format-cache.patch`](../scripts/texpresso-format-cache.patch)
+- Local changes: [`scripts/texpresso-text-layer.patch`](../scripts/texpresso-text-layer.patch), [`scripts/texpresso-pdf-links.patch`](../scripts/texpresso-pdf-links.patch), [`scripts/texpresso-link-geometry.patch`](../scripts/texpresso-link-geometry.patch), [`scripts/texpresso-unicode.patch`](../scripts/texpresso-unicode.patch), [`scripts/texpresso-format-cache.patch`](../scripts/texpresso-format-cache.patch), and [`scripts/texpresso-print.patch`](../scripts/texpresso-print.patch)
 
-The patches extend character extraction, link metadata, XDV text decoding, and shared format-cache startup:
+The patches extend character extraction, link metadata, XDV text decoding, shared format-cache startup, and printing.
 
 | Upstream file | Addition |
 | --- | --- |
+| `src/frontend/main.c`, `editor.c`, `editor.h`, `driver.c` | Exports every page of the live document to PDF through MuPDF for printing |
 | `src/frontend/renderer.h` | Declares `txp_renderer_characters` |
 | `src/frontend/renderer.c` | Exports character code points and page-space rectangles, bounded to 12,000 entries per page, and distributes a ligature's advance across its letters |
 | `src/frontend/preview.c` | Adds the character array to full-page preview responses |
@@ -53,6 +54,7 @@ git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-pdf-link
 git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-link-geometry.patch
 git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-unicode.patch
 git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-format-cache.patch
+git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-print.patch
 native/texpresso -capabilities
 ```
 

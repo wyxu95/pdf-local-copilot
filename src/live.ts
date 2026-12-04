@@ -19,13 +19,13 @@ class PreviewRetry extends Error {}
 
 export async function probe(binary: string) {
   if (process.platform === 'win32') throw new Error('Open a WSL or Remote SSH window and install the VSIX matching that workspace host. The extension backend, TeXpresso, and agent CLIs run beside the project.');
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<boolean>((resolve, reject) => {
     execFile(binary, ['-capabilities'], { env: localEnvironment(), timeout: 4000, maxBuffer: 65536 }, (error, stdout) => {
       if (error) { reject(new Error(`Cannot run TeXpresso at ${binary}: ${error.message}. Run Paper Copilot: Check Setup to verify the tools and native libraries on the workspace host. Source builds can use npm run native:build, or set pdfLocal.texpressoPath.`)); return; }
       try {
         const capabilities = JSON.parse(stdout);
         if (capabilities.previewProtocol !== 1 || !capabilities.codecs?.includes('png') || !capabilities.synctex) throw new Error('This TeXpresso build needs the headless preview protocol. See README for the pinned build.');
-        resolve();
+        resolve(capabilities.printPdf === true);
       } catch (e) { reject(e); }
     });
   });
@@ -43,6 +43,8 @@ export class LivePreview {
   private pages = 0;
   private complete = false;
   private stopped = false;
+  private supportsPrint = false;
+  private printRequest?: { id: number; sequence: number; finish(error?: Error): void };
   private inverse?: { resolve: (location: Location) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
   private inverseTail: Promise<unknown> = Promise.resolve();
   private syncTimer?: NodeJS.Timeout;
@@ -59,7 +61,7 @@ export class LivePreview {
   constructor(readonly binary: string, readonly root: string, readonly main: string, private events: LiveEvents, private options: LiveOptions = {}) {}
 
   async start() {
-    await probe(this.binary);
+    this.supportsPrint = await probe(this.binary);
     this.physicalRoot = await fs.realpath(this.root);
     if (this.stopped) return;
     const child = launch(this.binary, ['-headless', '-json', '-lines', '-texlive', ...(this.options.includeDirectories || []).flatMap(p => ['-I', p]), this.options.pdf || this.main], path.dirname(this.main));
@@ -68,6 +70,7 @@ export class LivePreview {
     child.stdin.on('error', e => { if (!this.stopped) this.events.error(e); });
     child.stderr.setEncoding('utf8'); child.stderr.on('data', (s: string) => this.events.log(s));
     child.once('close', (code, signal) => {
+      this.printRequest?.finish(new Error('The preview closed during PDF export.'));
       if (!this.stopped) this.events.error(new Error(`TeXpresso exited (${signal || code}). Check compiler output.`));
       void terminate(child).catch(e => { if (!this.stopped) this.events.error(e); });
     });
@@ -81,6 +84,17 @@ export class LivePreview {
   private state(stale = true) { this.events.state({ ...this.snapshot(), stale: stale || this.externalPending }); }
   buildPending(value: boolean) { if (this.options.pdf) { this.externalPending = value; if (value) this.state(); } }
   private message(v: unknown[]) {
+    const print = this.printRequest;
+    if (print && v[1] === print.id) {
+      if (v[0] === 'preview-printed') {
+        print.finish(print.sequence === this.sequence ? undefined : new Error('The preview changed during PDF export. Print again.'));
+        return;
+      }
+      if (v[0] === 'preview-error' || v[0] === 'preview-cancelled') {
+        print.finish(new Error(String(v[2] || 'The preview changed during PDF export. Print again.')));
+        return;
+      }
+    }
     if (v[0] === 'preview-destination') {
       const name = String(v[3]), pending = this.destinations.get(name);
       if (pending) {
@@ -267,7 +281,23 @@ export class LivePreview {
       this.send(rect ? ['preview-region', id, page, width, this.revision, this.sequence, ...rect] : ['preview-render', id, page, width, this.revision, this.sequence]);
     }));
   }
+  async exportPdf(file: string) {
+    if (this.stopped || !this.child?.stdin.writable) throw new Error('The preview is not ready to print.');
+    if (!this.supportsPrint) throw new Error('Printing requires the TeXpresso version bundled with Paper Copilot.');
+    if (this.printRequest) throw new Error('The current preview is already being exported.');
+    const id = ++this.requestId, sequence = this.sequence;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timer); this.printRequest = undefined;
+        if (error) reject(error); else resolve();
+      };
+      const timer = setTimeout(() => finish(new Error('Timed out exporting the current preview.')), 180000);
+      this.printRequest = { id, sequence, finish };
+      this.send(['preview-print', id, sequence, file]);
+    });
+  }
   async stop() {
+    this.printRequest?.finish(new Error('The preview closed during PDF export.'));
     this.stopped = true; clearTimeout(this.syncTimer); this.cancelInverse(); this.cancelDestinations();
     for (const id of [...this.exports.keys(), ...this.searches.keys()]) this.failAuxiliary(id, new Error('The preview is closed.'));
     if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
