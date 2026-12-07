@@ -1,4 +1,4 @@
-/* PDF pages, margin annotations, and hit testing. Workspace actions stay in VS Code. */
+/* PDF pages, annotations, and hit testing. Workspace actions stay in VS Code. */
 import { horizontalCrop, inkBounds, surfaceTransform, sourcePoint, textLines, lineCaret, textCaret, quoteGeometry, placeOverlayLabels } from '../src/view-geometry';
 import { referenceKind, referenceLinkAt, referenceLabel, referencePreviewBounds } from '../src/reference-preview';
 import { restoreFrame } from '../src/frame-cache';
@@ -51,7 +51,6 @@ import { restoreFrame } from '../src/frame-cache';
     const count = Math.max(1, meta?.complete ? meta.pages : Math.max((meta?.pages || 0) + 1, required, state.rows.size));
     for (let page = 0; page < count; page++) if (!state.rows.has(page)) createRow(page);
     for (const [page, record] of state.rows) if (page >= count) { observer.unobserve(record.row); resize.unobserve(record.paper); record.row.remove(); state.rows.delete(page); }
-    updateRailVisibility();
   }
   const observer = new IntersectionObserver(entries => { for (const entry of entries) if (entry.isIntersecting) enqueue(state.side, Number(entry.target.dataset.page)); }, { root: viewport, rootMargin: '900px 0px' });
   const resize = new ResizeObserver(entries => {
@@ -244,7 +243,6 @@ import { restoreFrame } from '../src/frame-cache';
     if (referenceCache.size > 8) referenceCache.delete(referenceCache.keys().next().value); await showReference(preview);
   }
   function drawMarks(record) {
-    updateRailVisibility();
     record.paper.querySelectorAll('.review-mark,.review-marker,.note-highlight,.note-marker,.selection-box,.source-location').forEach(e => e.remove());
     if (!record.frame) return;
     if (state.sourceLocation?.side === state.side && state.sourceLocation.page === record.page) for (const rect of state.sourceLocation.rects) {
@@ -257,20 +255,18 @@ import { restoreFrame } from '../src/frame-cache';
       }
       const rect = rects[0]; if (!rect) return;
       const badge = make('button', 'note-marker', `✎${note.number || index + 1}`); badge.title = note.comment; badge.setAttribute('aria-label', `View Annotation ${note.number || index + 1}`);
-      const x = Math.max(record.crop[0] + 1, rect[0] - 18); rectStyle(badge, [x, rect[1], x + 16, rect[1] + 14], record.crop);
       badge.dataset.noteId = note.id; badge.onclick = e => { e.stopPropagation(); openNote(note.id); };
-      badge.dataset.markerAnchor = JSON.stringify([rect[0], rect[1]]); badge.dataset.markerSide = 'left';
+      badge.dataset.markerAnchor = JSON.stringify(rect.slice(0, 2));
       record.paper.append(badge);
     });
     if (state.draft?.page === record.page) {
       if (state.draft.kind === 'region') for (const rect of state.draft.rects) { const mark = make('div', 'selection-box'); rectStyle(mark, rect, record.bounds); record.surface.append(mark); }
       else drawTextSelection(record, state.draft.rects);
       if (state.draft.phase === 'editing') {
-        const rect = state.draft.rects[0], x = Math.max(record.crop[0] + 1, rect[0] - 18);
+        const rect = state.draft.rects[0];
         const badge = make('button', 'note-marker draft-marker', String(notesFor(record.page).length + 1)); badge.title = 'Continue editing this annotation';
-        rectStyle(badge, [x, rect[1], x + 16, rect[1] + 14], record.crop);
         badge.onclick = e => { e.stopPropagation(); state.draft.hidden = false; renderAnnotation(); }; record.paper.append(badge);
-        badge.dataset.markerAnchor = JSON.stringify([rect[0], rect[1]]); badge.dataset.markerSide = 'left';
+        badge.dataset.markerAnchor = JSON.stringify(rect.slice(0, 2));
       }
     }
     (state.markers[state.side] || []).filter(m => m.decision !== 'accepted' && m.page === record.page).forEach((marker, index) => {
@@ -279,21 +275,22 @@ import { restoreFrame } from '../src/frame-cache';
       const badge = make('button', `review-marker ${marker.decision}`, `${marker.decision === 'accepted' ? '✓' : marker.decision === 'rejected' ? '×' : ''}${index + 1}`);
       badge.dataset.reviewId = marker.id; badge.title = `${marker.label} · ${marker.originLabel || 'Change'} · Click to review this change`; badge.setAttribute('aria-label', `Review Change ${index + 1} · ${marker.originLabel || ''}`);
       badge.setAttribute('data-vscode-context', JSON.stringify({ webviewSection: 'reviewChange', reviewId: marker.id, preventDefaultContextMenuItems: true }));
-      const x = Math.max(record.crop[0] + 1, Math.min(rect[2] + 2, record.crop[2] - 2)); rectStyle(badge, [x, rect[1], x + 21, rect[1] + 16], record.crop);
       badge.onclick = e => { e.stopPropagation(); send({ type: 'reviewChange', id: marker.id }); }; record.paper.append(badge);
-      badge.dataset.markerAnchor = JSON.stringify([rect[2], rect[1]]); badge.dataset.markerSide = 'right';
+      badge.dataset.markerAnchor = JSON.stringify(rect.slice(0, 2));
     });
     layoutMarkerBadges(record);
   }
   function layoutMarkerBadges(record) {
-    if (!record.frame || !record.surface || !record.lines) return;
+    if (!record.frame || !record.surface) return;
     const box = record.paper.getBoundingClientRect(), crop = record.crop, bounds = record.bounds;
     const x = value => (value - crop[0]) / (crop[2] - crop[0]) * box.width, y = value => (value - bounds[1]) / (bounds[3] - bounds[1]) * box.height;
     const badges = [...record.paper.querySelectorAll('[data-marker-anchor]')];
-    const labels = badges.map(badge => { const [px, py] = JSON.parse(badge.dataset.markerAnchor), right = badge.dataset.markerSide === 'right'; return { x: x(px) + (right ? 4 : -26), y: y(py) - 22, width: 22, height: 18, fallbackX: right ? box.width + 4 : -26 }; });
-    const text = record.lines.map(line => [x(line.bounds[0]), y(line.bounds[1]), x(line.bounds[2]), y(line.bounds[3])]);
-    const positions = placeOverlayLabels(labels, text, box.width, box.height);
-    badges.forEach((badge, i) => Object.assign(badge.style, { left: `${positions[i].x}px`, top: `${positions[i].y}px`, width: '22px', height: '18px' }));
+    const labels = badges.map(badge => {
+      const [px, py] = JSON.parse(badge.dataset.markerAnchor);
+      return { x: x(px), y: y(py), width: badge.offsetWidth, height: badge.offsetHeight };
+    });
+    const positions = placeOverlayLabels(labels, box.width, box.height);
+    badges.forEach((badge, i) => Object.assign(badge.style, { left: `${positions[i].x}px`, top: `${positions[i].y}px` }));
   }
   function action(label, fn, className = '') { const button = make('button', className, label); button.type = 'button'; button.onclick = fn; return button; }
   const popover = make('section', 'annotation-popover'); popover.id = 'annotation-popover'; popover.hidden = true; popover.setAttribute('aria-label', 'PDF Annotation');
@@ -406,7 +403,6 @@ import { restoreFrame } from '../src/frame-cache';
   }
   function renderCards() { renderAnnotation(); }
   function layoutCards(record) { record.row.style.minHeight = `${record.paper.getBoundingClientRect().height}px`; layoutMarkerBadges(record); positionAnnotation(); }
-  function updateRailVisibility() { document.body.classList.toggle('marker-gutters', state.notes.some(note => !note.status || note.status === 'open') || (state.markers[state.side] || []).some(marker => marker.decision !== 'accepted') || state.draft?.phase === 'editing'); }
   function beginDraft(frame, rects, quote, kind = 'text', options = {}) {
     if (state.draft?.pending) return;
     closeAnnotation(); const previous = state.draft;
@@ -848,7 +844,7 @@ import { restoreFrame } from '../src/frame-cache';
       }
     } else if (message.type === 'notes') {
       const previous = state.notes.find(n => n.id === state.openNote), opened = message.notes.find(n => n.id === state.openNote);
-      state.notes = message.notes; updateRailVisibility(); for (const record of state.rows.values()) { renderCards(record); if (record.frame) drawMarks(record); }
+      state.notes = message.notes; for (const record of state.rows.values()) { renderCards(record); if (record.frame) drawMarks(record); }
       if (opened?.status && opened.status !== 'open') { state.openNote = null; renderAnnotation(); }
       if (opened && previous?.page !== opened.page) { state.pendingReveal = { page: opened.page, rect: opened.rects[0] }; ensureRows(opened.page + 1); enqueue(state.side, opened.page); reveal(); }
     } else if (message.type === 'annotationSaved') {

@@ -1,22 +1,26 @@
 import type { FrameHeader } from './protocol';
 export type Bounds = [number, number, number, number];
-export interface OverlayLabel { x: number; y: number; width: number; height: number; fallbackX: number }
-export function placeOverlayLabels(labels: OverlayLabel[], text: Bounds[], width: number, height: number) {
-  const placed: Bounds[] = [], positions = labels.map(label => ({ x: label.x, y: label.y }));
-  const overlaps = (a: Bounds, b: Bounds) => a[0] < b[2] + 3 && a[2] + 3 > b[0] && a[1] < b[3] + 3 && a[3] + 3 > b[1];
-  const fits = (rect: Bounds) => rect[0] >= -28 && rect[2] <= width + 28 && rect[1] >= 0 && rect[3] <= height && !text.some(box => overlaps(rect, box)) && !placed.some(box => overlaps(rect, box));
-  for (const index of labels.map((_, i) => i).sort((a, b) => labels[a].y - labels[b].y || labels[a].x - labels[b].x)) {
-    const label = labels[index], y = Math.max(0, Math.min(height - label.height, label.y));
-    let rect: Bounds = [Math.max(-28, Math.min(width + 28 - label.width, label.x)), y, 0, y + label.height]; rect[2] = rect[0] + label.width;
-    if (!fits(rect)) {
-      outer: for (let step = 0; step <= labels.length + 1; step++) for (const direction of [-1, 1]) {
-        const top = y + direction * step * (label.height + 4), candidate: Bounds = [label.fallbackX, top, label.fallbackX + label.width, top + label.height];
-        if (fits(candidate)) { rect = candidate; break outer; }
+interface OverlayLabel { x: number; y: number; width: number; height: number }
+export function placeOverlayLabels(labels: OverlayLabel[], width: number, height: number) {
+  const placed: Bounds[] = [];
+  return labels.map(label => {
+    const left = Math.max(0, Math.min(width - label.width, label.x - label.width - 1));
+    const top = Math.max(0, Math.min(height - label.height, label.y - label.height - 1));
+    // Keep coincident labels side by side. Use another row only if this one is full.
+    const rows = [top, ...placed.flatMap(r => [r[1] - label.height - 1, r[3] + 1])
+      .filter(y => y >= 0 && y + label.height <= height).sort((a, b) => Math.abs(a - top) - Math.abs(b - top))];
+    for (const y of rows) {
+      const neighbors = placed.filter(r => y < r[3] + 1 && y + label.height + 1 > r[1]);
+      const columns = [left, ...neighbors.flatMap(r => [r[0] - label.width - 1, r[2] + 1])
+        .sort((a, b) => Math.abs(a - left) - Math.abs(b - left))];
+      const x = columns.find(x => x >= 0 && x + label.width <= width && neighbors.every(r => x >= r[2] + 1 || x + label.width + 1 <= r[0]));
+      if (x !== undefined) {
+        placed.push([x, y, x + label.width, y + label.height]);
+        return { x, y };
       }
     }
-    placed.push(rect); positions[index] = { x: rect[0], y: rect[1] };
-  }
-  return positions;
+    return { x: left, y: top };
+  });
 }
 
 export function horizontalCrop(page: Bounds, ink?: Bounds): Bounds {
