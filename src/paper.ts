@@ -8,7 +8,7 @@ import type { Frame, FrameHeader } from './protocol';
 import { type Task, changes, inside, WorkingTree } from './project';
 import { type Note, type Agent, isClaudeSlashCommand, isImageFile, runAgent } from './agent';
 import { claudeAuthStatus, claudeSlashCommands, startClaudeLogin, type SlashCommand } from './claude-commands';
-import { type Review, type Edit, type Decision, type ReviewRequest, makeReview, materialize, reviewPlan, decide, editPosition, loadReview, saveReview, mapLine, associateReview, resolvedNoteIds } from './review';
+import { type Review, type Edit, type Decision, type ReviewRequest, makeReview, workspaceReview, materialize, reviewPlan, decide, editPosition, loadReview, saveReview, mapLine, associateReview, resolvedNoteIds } from './review';
 import { BuildManager, engineFor, parseProblems, type BuildStep, type TexEngine } from './build';
 import { trackNotes, quoteGeometry, nearbyGeometry, regionGeometry, locateAnnotation } from './anchors';
 import { applyWithUndo, undoApplication, recordWorkspace } from './history';
@@ -1059,7 +1059,7 @@ export class Paper {
     if (!this.task) { this.review = undefined; this.markers = { before: [], after: [] }; this.both({ type: 'markers', markers: this.markers }); this.ui.refresh(); return; }
     await this.workingTree?.capture();
     const previous = this.review || await loadReview(this.task);
-    this.review = !regenerate && previous ? previous : makeReview(await changes(this.task), previous);
+    this.review = !regenerate && previous ? previous : this.workingTree ? await workspaceReview(this.workingTree, previous) : makeReview(await changes(this.task), previous);
     associateReview(this.review, previous, request);
     const visible = new Set(this.review.files.flatMap(file => file.edits.filter(edit => edit.decision !== 'accepted').map(edit => edit.id)));
     this.selectedEdits = new Set([...this.selectedEdits].filter(id => visible.has(id))); this.conversation.value.selectedEdits = [...this.selectedEdits];

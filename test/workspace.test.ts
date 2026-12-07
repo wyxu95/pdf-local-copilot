@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { WorkingTree, changes } from '../src/project';
-import { makeReview, decide, saveReview, loadReview } from '../src/review';
+import { makeReview, workspaceReview, materialize, decide, saveReview, loadReview } from '../src/review';
 import { recordWorkspace, undoApplication } from '../src/history';
 
 test('live workspace stores only changed originals and supports restart, hunk rejection and guarded undo', async () => {
@@ -50,5 +50,42 @@ test('files edited while the extension is closed remain the live baseline when n
     const resumed = await WorkingTree.open(tree.task); await resumed.capture(); assert.deepEqual(await changes(resumed.task), []);
     assert.equal(await fs.readFile(path.join(root, 'main.tex'), 'utf8'), 'Edited outside the extension');
     assert.deepEqual(resumed.task.externalChanges, ['main.tex']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('a later deletion uses the accepted manuscript across refresh, restart and rejection', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-accepted-draft-'));
+  const paper = path.join(root, 'paper.tex');
+  const original = 'Original draft.\n';
+  const phrase = '; relation to Megatron';
+  const accepted = 'Unchanged paragraph.\n'.repeat(183) + 'Actarus' + phrase + '\nFinal paragraph.\n';
+  try {
+    await fs.writeFile(paper, original);
+    const tree = await WorkingTree.create(root, paper);
+    await fs.writeFile(paper, accepted);
+    await tree.capture();
+    const previous = await workspaceReview(tree);
+    previous.files[0].edits.forEach(edit => { edit.decision = 'accepted'; });
+    await saveReview(tree.task, previous);
+    await fs.writeFile(paper, accepted.replace(phrase, ''));
+    const review = await workspaceReview(tree, await loadReview(tree.task));
+    const [file] = review.files;
+    assert.deepEqual(file.edits.map(e => [e.beforeLine, e.afterLine, e.removed, e.inserted, e.decision]), [[184, 184, phrase, '', 'pending']]);
+    assert.equal(materialize(file, e => e.decision === 'accepted')?.toString(), accepted);
+    await saveReview(tree.task, review);
+    const restored = await WorkingTree.open(tree.task);
+    const refreshed = await workspaceReview(restored, await loadReview(tree.task));
+    assert.deepEqual(refreshed, review);
+    await decide(tree.task, refreshed, file.edits[0].id, 'rejected');
+    assert.equal(await fs.readFile(paper, 'utf8'), accepted);
+    const clean = await workspaceReview(restored, refreshed);
+    assert.deepEqual(clean.files[0].edits, []);
+    await saveReview(tree.task, clean);
+    assert.equal(materialize((await loadReview(tree.task))!.files[0], () => true)?.toString(), accepted);
+    await fs.writeFile(paper, original);
+    const reverted = await workspaceReview(restored, clean);
+    assert.equal(materialize(reverted.files[0], () => true)?.toString(), original);
+    assert.equal(materialize(reverted.files[0], () => false)?.toString(), accepted);
+    assert.deepEqual(await changes(tree.task), []);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });

@@ -1,7 +1,7 @@
 import { diffWordsWithSpace, diffLines } from 'diff';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { digest, reviewableFile, ignoredFiles, type Change, type Task } from './project';
+import { changes, digest, reviewableFile, ignoredFiles, type Change, type Task, type WorkingTree } from './project';
 import type { Note } from './agent';
 
 export type Decision = 'pending' | 'accepted' | 'rejected';
@@ -12,10 +12,38 @@ export interface Edit {
   parentId?: string;
 }
 export interface ReviewRequest { id: string; instruction: string; notes: Note[]; anchors: { noteId: string; file: string; line: number; endLine: number }[] }
-export interface ReviewFile { file: string; before?: string; proposed?: string; binary: boolean; edits: Edit[] }
+export interface ReviewFile { file: string; before?: string; proposed?: string; binary: boolean; edits: Edit[]; acceptedBase?: boolean }
 export interface Review { version: 1; files: ReviewFile[]; requests?: ReviewRequest[] }
 const lineAt = (text: string, offset: number) => text.slice(0, offset).split('\n').length;
 const textBuffer = (value?: string) => value === undefined ? undefined : Buffer.from(value, 'base64');
+
+function reviewParts(before: string, after: string) {
+  const lines = diffLines(before, after, { timeout: 3000 });
+  if (!lines) {
+    // Even when line matching times out, preserve the common prefix and suffix.
+    let start = 0, end = 0;
+    const limit = Math.min(before.length, after.length);
+    while (start < limit && before[start] === after[start]) start++;
+    while (end < limit - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+    return [
+      { value: before.slice(0, start) },
+      { removed: true, value: before.slice(start, before.length - end) },
+      { added: true, value: after.slice(start, after.length - end) },
+      { value: before.slice(before.length - end) }
+    ];
+  }
+  // Unchanged lines anchor the diff. Refine each replacement within its own bounds.
+  const parts: typeof lines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], next = lines[i + 1];
+    if (line.removed && next?.added) {
+      const words = diffWordsWithSpace(line.value, next.value, { maxEditLength: 512 });
+      parts.push(...(words || [line, next]));
+      i++;
+    } else parts.push(line);
+  }
+  return parts;
+}
 
 export function makeReview(changes: Change[], previous?: Review): Review {
   const decisions = new Map(previous?.files.flatMap(f => f.edits.map(e => [e.id, e.decision] as const)) || []);
@@ -32,9 +60,8 @@ export function makeReview(changes: Change[], previous?: Review): Review {
       let oldOffset = 0, newOffset = 0;
       let pending: { start: number; end: number; removed: string; inserted: string; after: number } | undefined;
       const flush = () => { if (pending) { add(pending.start, pending.end, pending.removed, pending.inserted, pending.after); pending = undefined; } };
-      const parts = diffWordsWithSpace(a, b, { timeout: 3000 });
-      if (!parts) add(0, a.length, a, b, 0);
-      else parts.forEach((part, index) => {
+      const parts = reviewParts(a, b);
+      parts.forEach((part, index) => {
         if (part.added || part.removed) {
           pending ??= { start: oldOffset, end: oldOffset, removed: '', inserted: '', after: newOffset };
           if (part.removed) { pending.removed += part.value; oldOffset += part.value.length; pending.end = oldOffset; }
@@ -51,6 +78,35 @@ export function makeReview(changes: Change[], previous?: Review): Review {
     }
     return { file: c.file, before: c.before?.toString('base64'), proposed: c.after?.toString('base64'), binary, edits };
   }) };
+}
+
+// Round undo uses the original workspace snapshot. Review later edits against the
+// last fully accepted text, including when a later edit restores the round original.
+export async function workspaceReview(tree: WorkingTree, previous?: Review): Promise<Review> {
+  const inputs = new Map((await changes(tree.task)).map(change => [change.file, change]));
+  const files: ReviewFile[] = [];
+  const ignored = await ignoredFiles(tree.task.root, previous?.files.map(file => file.file) || []);
+  for (const file of previous?.files || []) {
+    if (file.binary || ignored.has(file.file)) continue;
+    const accepted = file.edits.every(edit => edit.decision === 'accepted');
+    if (!accepted && !file.acceptedBase) continue;
+    const change = inputs.get(file.file);
+    const after = change ? change.after : tree.original(file.file);
+    const before = textBuffer(accepted ? file.proposed : file.before);
+    inputs.delete(file.file);
+    if (before === undefined ? after === undefined : after !== undefined && before.equals(after)) {
+      files.push(accepted ? file : { ...file, proposed: file.before, edits: [] });
+    } else {
+      // A new edit against accepted text has its own decision and coordinates.
+      const kind = before === undefined ? 'added' : after === undefined ? 'deleted' : 'modified';
+      const [next] = makeReview([{ file: file.file, kind, before, after }], accepted ? undefined : previous).files;
+      files.push({ ...next, acceptedBase: true });
+    }
+  }
+  const review = makeReview([...inputs.values()], previous);
+  review.files.push(...files);
+  review.files.sort((a, b) => a.file.localeCompare(b.file));
+  return review;
 }
 
 export function associateReview(review: Review, previous?: Review, request?: ReviewRequest) {
@@ -102,7 +158,7 @@ export function editPosition(file: ReviewFile, target: Edit) {
   return { line: lineAt(current, offset), endLine: lineAt(current, offset + (target.decision === 'rejected' ? target.removed.length : target.inserted.length)), offset };
 }
 export async function saveReview(task: Task, review: Review) {
-  const stored = task.mode === 'workspace' ? { version: 2, requests: review.requests, files: review.files.map(({ before, proposed, ...file }) => ({ ...file, beforeExists: before !== undefined, proposedExists: proposed !== undefined, ...(file.binary ? { proposed } : {}) })) } : review;
+  const stored = task.mode === 'workspace' ? { version: 2, requests: review.requests, files: review.files.map(({ before, proposed, ...file }) => ({ ...file, ...(file.acceptedBase ? { before } : {}), beforeExists: before !== undefined, proposedExists: proposed !== undefined, ...(file.binary ? { proposed } : {}) })) } : review;
   await fs.writeFile(path.join(task.dir, 'review.json.tmp'), JSON.stringify(stored));
   await fs.rename(path.join(task.dir, 'review.json.tmp'), path.join(task.dir, 'review.json'));
 }
@@ -114,8 +170,8 @@ export async function loadReview(task: Task): Promise<Review | undefined> {
     if (saved.version !== 2) return saved;
     const files: ReviewFile[] = [];
     for (const entry of saved.files) {
-      const before = entry.beforeExists ? (await fs.readFile(path.join(task.baseline, entry.file))).toString('base64') : undefined;
-      const file: ReviewFile = { file: entry.file, binary: entry.binary, edits: entry.edits, before, proposed: entry.proposedExists ? entry.proposed || '' : undefined };
+      const before = entry.acceptedBase ? entry.before : entry.beforeExists ? (await fs.readFile(path.join(task.baseline, entry.file))).toString('base64') : undefined;
+      const file: ReviewFile = { file: entry.file, binary: entry.binary, edits: entry.edits, ...(entry.acceptedBase ? { acceptedBase: true } : {}), before, proposed: entry.proposedExists ? entry.proposed || '' : undefined };
       if (!file.binary && entry.proposedExists) file.proposed = materialize(file, () => true)!.toString('base64');
       files.push(file);
     }

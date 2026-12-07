@@ -45,3 +45,14 @@ test('an agent reintroducing a previously rejected edit creates a fresh pending 
   const next = makeReview([change], previous); assert.equal(next.files[0].edits[0].decision, 'pending');
   assert.equal(materialize(next.files[0], e => e.decision !== 'rejected')!.toString(), 'new statement');
 });
+
+test('large replacements leave unchanged paragraphs between them out of the review', () => {
+  const opening = 'Opening paragraph.\n', middle = 'Unchanged evidence between both replacements.\n', end = 'Final paragraph.\n';
+  const paragraph = (word: string) => (word + ' ').repeat(1400) + '\n';
+  const before = opening + paragraph('old') + middle + paragraph('earlier') + end;
+  const after = opening + paragraph('new') + middle + paragraph('later') + end;
+  const [file] = makeReview([{ file: 'paper.tex', kind: 'modified', before: Buffer.from(before), after: Buffer.from(after) }]).files;
+  assert.deepEqual(file.edits.map(edit => edit.beforeLine), [2, 4]);
+  assert.equal(materialize(file, () => false)?.toString(), before);
+  assert.equal(materialize(file, () => true)?.toString(), after);
+});
