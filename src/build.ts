@@ -67,8 +67,21 @@ export class BuildManager {
       await fs.mkdir(this.directory, { recursive: true }); await fs.mkdir(this.stableDirectory, { recursive: true });
       for (const step of this.steps) { if (!step.command || !Array.isArray(step.args) || !step.args.every(a => typeof a === 'string')) throw new Error('Each build step requires a command and an args array.'); await this.command(step.command, step.args, this.root); }
       const flag = { xelatex: '-pdfxe', pdflatex: '-pdf', lualatex: '-pdflua' }[this.engine];
-      const output = await this.command('latexmk', [flag, '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-halt-on-error', `-outdir=${this.directory}`, path.basename(this.main)], path.dirname(this.main));
       const base = path.basename(this.main, '.tex');
+      const args = [flag, '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-halt-on-error', `-outdir=${this.directory}`, path.basename(this.main)];
+      const output = await this.command('latexmk', args, path.dirname(this.main)).catch(async error => {
+        // latexmk can return only the previous exit status on unchanged input.
+        if (error.output?.includes('gave an error in previous invocation')) {
+          error.output += await fs.readFile(path.join(this.directory, base + '.log'), 'utf8').catch(() => '');
+        }
+        if (!error.output?.includes('File ended while scanning use of \\@writefile')) throw error;
+        const aux = path.join(this.directory, base + '.aux');
+        const cached = await fs.readFile(aux, 'utf8').catch(() => '');
+        if (!/\\@writefile\{[^\n]*$/.test(cached) || cached.endsWith('\n')) throw error;
+        this.log(`Regenerating interrupted build output: ${aux}\n`);
+        await fs.unlink(aux);
+        return this.command('latexmk', ['-g', ...args], path.dirname(this.main));
+      });
       for (const suffix of ['.pdf', '.synctex.gz']) {
         const source = path.join(this.directory, base + suffix), target = path.join(this.stableDirectory, base + suffix);
         await fs.copyFile(source, target + '.tmp'); await fs.rename(target + '.tmp', target);

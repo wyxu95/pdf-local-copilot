@@ -72,3 +72,22 @@ test('Biber, project pre-build steps, and the PDF preview backend work together'
     const location = await preview.locate(preview.lastFrame!.header, position.x, position.y); assert.equal(location.file, main);
   } finally { await preview?.stop(); await build.stop(); await fs.rm(temp, { recursive: true, force: true }); }
 });
+test('a truncated generated aux file recovers even when latexmk remembers a failed run', { timeout: 60000 }, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paper-aux-'))), main = path.join(root, 'main.tex');
+  const build = new BuildManager(root, main, 'xelatex', () => {});
+  t.after(async () => { await build.stop(); await fs.rm(root, { recursive: true, force: true }); });
+  const source = '\\documentclass{article}\n\\begin{document}\n\\section{Revision}\nUpdated text.\n\\end{document}\n';
+  await fs.writeFile(main, source);
+  await fs.mkdir(build.directory, { recursive: true });
+  const aux = path.join(build.directory, 'main.aux');
+  await fs.writeFile(aux, '\\relax\n\\@writefile{toc}{\\contentslin');
+  const { spawnSync } = await import('node:child_process');
+  const failed = spawnSync('latexmk', ['-pdfxe', '-synctex=1', '-interaction=nonstopmode', '-file-line-error', '-halt-on-error', '-outdir=' + build.directory, 'main.tex'], { cwd: root, encoding: 'utf8' });
+  assert.match(failed.stdout, /File ended while scanning use of \\@writefile/);
+  const result = await build.build();
+  assert.ok((await fs.stat(result.pdf)).size > 0);
+  assert.match(await fs.readFile(aux, 'utf8'), /Revision/);
+  assert.equal(await fs.readFile(main, 'utf8'), source);
+  await fs.writeFile(main, source.replace('Updated text.', '\\MissingControl'));
+  for (let i = 0; i < 2; i++) await assert.rejects(build.build(), (e: any) => /main\.tex:4: Undefined control sequence/.test(e.output));
+});

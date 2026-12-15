@@ -47,6 +47,31 @@ export function prompt(task: Task, notes: Note[], instruction: string, skillFile
       (n.image ? `Visual attachment: ${n.image}\n` : '') + `Author's instruction: ${n.comment}`).join('\n\n');
 }
 
+export function logAgentEvent(e: any, log: (text: string) => void) {
+  const item = e.item;
+  if (item?.text) log(item.text + '\n');
+  else if (item?.command) log(`$ ${item.command}\n${item.aggregated_output || ''}`);
+  else if (item?.type === 'file_change') log(`Edited: ${(item.changes || []).map((c: { path: string }) => c.path).join(', ')}\n`);
+  if (e.type === 'assistant' && !e.parent_tool_use_id) for (const block of e.message?.content || []) {
+    if (block.type === 'text') log(block.text + '\n');
+    if (block.type === 'tool_use') log(`Using ${block.name}\n${contentText(block.input)}\n`);
+  }
+  if (e.type === 'user') for (const block of Array.isArray(e.message?.content) ? e.message.content : []) if (block.type === 'tool_result') log(`Tool result ${block.tool_use_id}\n${contentText(block.content)}\n`);
+  if (e.type === 'result' && e.result) log(e.result + '\n');
+}
+
+export async function claudeContent(text: string, images: string[]) {
+  if (!images.length) return text;
+  const blocks = await Promise.all(images.map(async image => ({ type: 'image', source: { type: 'base64', media_type: imageType(image), data: (await fs.readFile(image)).toString('base64') } })));
+  return [{ type: 'text', text }, ...blocks];
+}
+
+export function agentPrompt(kind: AgentKind, directory: string | undefined, task: Task, notes: Note[], instruction: string) {
+  if (kind === 'claude' && isClaudeSlashCommand(instruction)) return instruction;
+  const config = kind === 'claude' ? claudeConfigDir(directory) : codexConfigDir(directory);
+  return prompt(task, notes, instruction, path.join(config, 'skills', 'paper-review', 'SKILL.md'));
+}
+
 export function runAgent(agent: Agent, binary: string, task: Task, notes: Note[], instruction: string, log: (s: string) => void, images: string[] = [], assistant?: (update: AgentUpdate) => void, profile?: AgentProfile, options: RunOptions = {}) {
   const kind = profile?.type || (agent === 'codex' ? 'codex' : 'claude');
   const directory = kind === 'claude' ? profile?.claude_config_dir : profile?.codex_home;
@@ -71,19 +96,8 @@ export function runAgent(agent: Agent, binary: string, task: Task, notes: Note[]
           persistence.catch(error => { failed = `Cannot save agent session: ${String(error)}`; });
         }
         if (e.type === 'error' || e.type === 'turn.failed' || e.is_error) { failed = e.message || e.error?.message || e.result || 'Agent reported a failure.'; log(`${failed}\n`); }
-        const item = e.item;
-        if (item?.text) log(item.text + '\n');
-        else if (item?.command) log(`$ ${item.command}\n${item.aggregated_output || ''}`);
-        else if (item?.type === 'file_change') log(`Edited: ${(item.changes || []).map((c: { path: string }) => c.path).join(', ')}\n`);
-        if (e.type === 'assistant' && !e.parent_tool_use_id) for (const block of e.message?.content || []) {
-          if (block.type === 'text') log(block.text + '\n');
-          if (block.type === 'tool_use') log(`Using ${block.name}\n${contentText(block.input)}\n`);
-        }
-        if (e.type === 'user') for (const block of Array.isArray(e.message?.content) ? e.message.content : []) if (block.type === 'tool_result') log(`Tool result ${block.tool_use_id}\n${contentText(block.content)}\n`);
-        if (e.type === 'result') {
-          if (e.permission_denials?.length) { failed = 'Claude could not perform some operations because permission was required. See the output.'; log(failed + '\n'); }
-          if (e.result) log(e.result + '\n');
-        }
+        if (e.type === 'result' && e.permission_denials?.length) { failed = 'Claude could not perform some operations because permission was required. See the output.'; log(failed + '\n'); }
+        logAgentEvent(e, log);
       } catch { log(line + '\n'); }
     });
     child.once('close', async (code, signal) => {
@@ -95,12 +109,10 @@ export function runAgent(agent: Agent, binary: string, task: Task, notes: Note[]
       else if (code !== 0 || failed) reject(new Error(failed || `${agent} exited with ${signal || code}. See the run output.`));
       else resolve();
     });
-    const config = kind === 'claude' ? claudeConfigDir(directory) : codexConfigDir(directory);
-    const content = kind === 'claude' && isClaudeSlashCommand(instruction) ? instruction
-      : prompt(task, notes, instruction, path.join(config, 'skills', 'paper-review', 'SKILL.md'));
+    const content = agentPrompt(kind, directory, task, notes, instruction);
     if (kind === 'claude' && images.length) {
-      void Promise.all(images.map(async image => ({ type: 'image', source: { type: 'base64', media_type: imageType(image), data: (await fs.readFile(image)).toString('base64') } }))).then(blocks => {
-        child.stdin.end(JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: content }, ...blocks] } }) + '\n');
+      void claudeContent(content, images).then(blocks => {
+        child.stdin.end(JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: blocks } }) + '\n');
       }).catch(async e => { failed = `Cannot attach image: ${String(e)}`; await terminate(child); });
     } else child.stdin.end(content);
   });

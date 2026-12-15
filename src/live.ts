@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { readFrames, type Frame, type FrameHeader, type PdfLink } from './protocol';
@@ -14,6 +15,7 @@ export interface LiveEvents {
   state(value: { revision: number; sequence: number; pages: number; complete: boolean; stale: boolean; pending: boolean }): void;
   log(text: string): void;
   error(error: Error): void;
+  compileError?(message?: string): void;
 }
 class PreviewRetry extends Error {}
 
@@ -69,6 +71,19 @@ export class LivePreview {
     child.on('error', e => this.events.error(e));
     child.stdin.on('error', e => { if (!this.stopped) this.events.error(e); });
     child.stderr.setEncoding('utf8'); child.stderr.on('data', (s: string) => this.events.log(s));
+    if (this.events.compileError) {
+      let problem: string | undefined;
+      createInterface({ input: child.stderr }).on('line', line => {
+        if (this.stopped) return;
+        if (line.startsWith('Error: ')) problem ??= line.slice(7);
+        // A single pass may cancel many old checkpoints before reporting its result.
+        if (line === '[pass] succeeded') { problem = undefined; this.events.compileError?.(); }
+        if (line === '[pass] completed with errors' || line === '[pass] failed') {
+          this.events.compileError?.(problem || 'TeXpresso compilation failed. See Logs.');
+          problem = undefined;
+        }
+      });
+    }
     child.once('close', (code, signal) => {
       this.printRequest?.finish(new Error('The preview closed during PDF export.'));
       if (!this.stopped) this.events.error(new Error(`TeXpresso exited (${signal || code}). Check compiler output.`));
@@ -170,6 +185,7 @@ export class LivePreview {
   update(file: string, text: string) {
     if (!inside(this.root, file)) return;
     if (this.options.pdf) { this.buildPending(true); return; }
+    if (this.opened.get(file) === text) return;
     this.opened.set(file, text); this.send(['open', this.enginePath(file), text]); this.barrier();
   }
   private enginePath(file: string) { return this.physicalRoot ? path.join(this.physicalRoot, path.relative(this.root, file)) : file; }
@@ -237,7 +253,7 @@ export class LivePreview {
         catch (error) {
           if (!(error instanceof PreviewRetry) || Date.now() > deadline) throw error;
           await new Promise(resolve => setTimeout(resolve, 30));
-        } finally { this.auxiliaryBusy = false; this.render(true); }
+        } finally { this.auxiliaryBusy = false; this.render(); }
       }
     });
     this.auxiliaryTail = result; return result;

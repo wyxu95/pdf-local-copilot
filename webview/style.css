@@ -104,7 +104,17 @@ body.chat-only #chat { width: 100%; border-left: 0; }
 .composer-toolbar select { flex: 0 1 auto; min-width: 48px; max-width: 100%; text-overflow: ellipsis; padding: 3px 4px; font: 11px var(--vscode-font-family, sans-serif); color: var(--vscode-input-foreground); background: var(--vscode-button-secondaryBackground, #8882); border: 0; border-radius: 10px; cursor: pointer; }
 #chat-model { max-width: 200px; }
 #chat #send-chat { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; font-size: 15px; font-weight: 600; line-height: 26px; }
-#chat #stop-chat, #chat #resume-queue { flex: none; }
+#chat #stop-chat, #chat #resume-queue, #chat #send-now, #chat .send-queued-now { flex: none; }
+.remote-control:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px 10px 0; font-size: 11px; }
+.remote-control span { flex: 1; color: var(--vscode-charts-green, #69b57b); }
+#chat .remote-control button:first-of-type { background: transparent; color: var(--vscode-textLink-foreground); }
+@media (max-width: 440px) {
+  .composer-toolbar { flex-wrap: wrap; }
+  .composer-toolbar select { order: -1; flex: 1 1 calc((100% - 8px) / 3); min-width: 0; }
+}
+@media (max-width: 330px) {
+  .remote-control span { flex-basis: 100%; }
+}
 .chat-hint { font-size: 10px; color: var(--vscode-descriptionForeground); margin: 7px 0 0; }
 #session-status { font-size: 10px; line-height: 1.5; color: var(--vscode-descriptionForeground); margin: 8px 0 0; }
 #queued-notes, #chat-attachments, #task-queue { max-height: 160px; overflow: auto; }

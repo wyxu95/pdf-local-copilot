@@ -29,7 +29,7 @@ export class ConversationStore {
     try { this.value = JSON.parse(await fs.readFile(this.file, 'utf8')); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     if (!Array.isArray(this.value.messages) || !Array.isArray(this.value.queue)) throw new Error('Invalid paper conversation data.');
-    if (this.value.activeTurn) {
+    if (this.value.activeTurn || this.value.messages.some(message => message.status === 'running')) {
       for (const message of this.value.messages) if (message.status === 'running') message.status = 'interrupted';
       this.value.activeTurn = undefined; this.value.paused = true;
     }

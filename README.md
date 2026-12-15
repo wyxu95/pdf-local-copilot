@@ -179,6 +179,10 @@ For a custom agent, a blank executable uses the built-in agent's executable and 
 
 With a Claude agent selected, send `/help`, `/status`, or `/login` in Paper Chat. The result appears in the chat panel. For sign-in, open the official Claude authorization page and paste the code back into the sign-in card. The CLI uses the selected profile on the workspace host. Claude commands and skills supported in print mode can also be sent from the composer. Paper Chat's Claude sessions run in the paper project and appear in `claude --resume` and `/resume` in that folder.
 
+Send `/remote-control` or `/rc` to connect the current Claude session. Choose **Open session** or open the session in the Claude mobile app. Keep the paper open in VS Code. Paper Chat shows messages from both devices and tracks the changes in the live project. The connection uses the model, effort, and permissions in effect when you connect. Choose **Disconnect** or send `/rc` again to continue locally.
+
+While Claude is working, **Send now** passes your follow-up directly to the running session. **Enter** and the arrow button queue a separate task.
+
 The revision prompt includes the current project path, the author's instruction, selected PDF text, source context, and available selection screenshots. It also requests the optional **SE-paper-revising** skill at `<agent-config>/skills/paper-review/SKILL.md`. The skill is user-installed; when unavailable, the prompt asks the agent to report that and continue with the request. The complete prompt template is in [src/agent.ts](src/agent.ts).
 
 Local CLIs use their own configured model providers. Extension orchestration and project history run locally; provider requests follow the CLI's account and configuration.
@@ -193,6 +197,8 @@ Main-file `% !TeX program` and `% !TeX TS-program` directives take precedence.
 - **XeLaTeX (default):** TeXpresso's modified XeTeX engine, `texpresso-xetex`, incrementally previews the working document, including unsaved edits. Complete builds use `latexmk -pdfxe` to resolve references and bibliographies.
 - **pdfLaTeX:** Set `pdfLocal.engine` to `pdflatex` to build with `latexmk -pdf`. TeXpresso displays the resulting PDF and refreshes after saved source changes are rebuilt, preserving pdfLaTeX's layout.
 - **Project engines:** Main-file engine directives can also select `lualatex`, which refreshes the compiled PDF after saving. Project `.latexmkrc` files are supported.
+- **Compile errors** appear in the status bar with the source location when available. Click the error to open the log. The page indicator returns after a successful compilation.
+- **Folding** uses the editor’s **Toggle Fold** command on LaTeX headings, paragraphs, and environments.
 - **PDF → source:** Ctrl+click near rendered text; Cmd+click also works on macOS.
 - **Source → PDF:** use **Go to PDF Location** in the TeX editor context menu.
 - **Reading:** continuous pages with a 5 px gap, cropped horizontal whitespace, zoom, and fit-to-width.

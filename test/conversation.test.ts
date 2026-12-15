@@ -31,3 +31,13 @@ test('conversation reload preserves queued tasks and only explicit reset changes
     await loaded.reset('codex'); assert.notEqual(loaded.value.id, id);
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
 });
+test('reload marks a remote reply interrupted even when the local queue was idle', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot-remote-')), file = path.join(temp, 'chat.json');
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const store = new ConversationStore(file, 'claude');
+  store.value.messages.push({ id: 'remote', role: 'assistant', text: 'Partial reply', status: 'running' });
+  await store.save();
+  const restored = await new ConversationStore(file).load();
+  assert.equal(restored.messages[0].status, 'interrupted');
+  assert.equal(restored.paused, true);
+});

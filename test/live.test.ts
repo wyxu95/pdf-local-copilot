@@ -71,3 +71,30 @@ test('real TeXpresso renders text, resolves SyncTeX, prints unsaved edits and re
     assert.deepEqual(errors, []);
   } finally { await preview.stop(); await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+test('the visible page follows rapid unsaved edits and reports a TeX error until the next successful pass', { timeout: 50000 }, async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paper-preview-'))), main = path.join(root, 'main.tex');
+  const source = '\\documentclass{article}\n\\begin{document}\n' + 'Page before.\\newpage\n'.repeat(6) + 'Original passage.\n\\end{document}\n';
+  await fs.writeFile(main, source);
+  let issue: string | undefined, latest: Frame | undefined;
+  const preview = new LivePreview(path.resolve('native/texpresso'), root, main, {
+    frame: frame => { latest = frame; }, state: () => {}, log: () => {}, error: assert.fail,
+    compileError: message => { issue = message; }
+  });
+  t.after(async () => { await preview.stop(); await fs.rm(root, { recursive: true, force: true }); });
+  const until = async (check: () => boolean) => {
+    const end = Date.now() + 15000;
+    while (!check()) { assert.ok(Date.now() < end, 'Timed out waiting for live preview'); await new Promise(resolve => setTimeout(resolve, 30)); }
+  };
+  const rendered = (text: string) => latest?.header.page === 6 && !preview.snapshot().stale && !!latest.header.characters?.map(c => String.fromCodePoint(c[0])).join('').includes(text);
+  await preview.start(); await until(() => preview.snapshot().complete && preview.snapshot().pages === 7);
+  preview.showPage(6); await until(() => rendered('Original passage'));
+  const lookup = preview.readPage(4).catch(() => undefined);
+  for (const word of ['First', 'Second', 'Updated']) preview.update(main, source.replace('Original', word));
+  await lookup; await until(() => rendered('Updated passage'));
+  preview.update(main, source.replace('Original', '\\MissingPaperCommand'));
+  await until(() => !!issue); assert.match(issue!, /main\.tex:9: Undefined control sequence/);
+  preview.update(main, source.replace('Original', 'Fixed'));
+  await until(() => !issue && rendered('Fixed passage'));
+  assert.equal(await fs.readFile(main, 'utf8'), source);
+});

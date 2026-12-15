@@ -14,6 +14,7 @@ import { displayHistoryLabel } from './history-label';
 import { inspectTools } from './setup';
 import { agentsFromSettings, claudeConfigDir, codexConfigDir } from './agents';
 import { agentEnvironment } from './agent';
+import { latexFolds } from './folding';
 
 let output: vscode.OutputChannel, status: vscode.StatusBarItem;
 let diagnostics: vscode.DiagnosticCollection, active: Paper | undefined;
@@ -22,6 +23,9 @@ let notesView: vscode.TreeView<NoteItem>, changesView: vscode.TreeView<ReviewIte
 let historyTree: HistoryTree, historyView: vscode.TreeView<HistoryItem>;
 const papers = new Set<Paper>();
 export function activate(context: vscode.ExtensionContext) {
+  context.subscriptions.push(vscode.languages.registerFoldingRangeProvider({ scheme: 'file', pattern: '**/*.tex' }, {
+    provideFoldingRanges: document => latexFolds(document.getText().split(/\r?\n/)).map(([start, end]) => new vscode.FoldingRange(start, end))
+  }));
   context.subscriptions.push(vscode.workspace.registerFileSystemProvider('pdfLocal.history', new HistoryFiles(), { isReadonly: true, isCaseSensitive: true }));
   const reviewBase = new ReviewBase(); context.subscriptions.push(reviewBase, vscode.workspace.registerTextDocumentContentProvider('pdfLocal.reviewBase', reviewBase));
   output = vscode.window.createOutputChannel('Paper Copilot'); diagnostics = vscode.languages.createDiagnosticCollection('pdfLocal');
@@ -172,6 +176,13 @@ function refresh() {
   changesView.badge = { value: pending, tooltip: 'Changes pending review' };
   notesView.message = active.notes.some(note => !note.status || note.status === 'open') ? 'Select annotations to send them together, or send one from its annotation card.' : 'Select text in the PDF and click Add Annotation.';
   changesView.message = active.task ? `${edits.filter(e => e.decision === 'accepted').length} Accepted · ${pending} pending review; Click to open a Diff; TeX changes also locate the PDF.` : undefined;
+  const error = active.compileError;
+  status.backgroundColor = error ? new vscode.ThemeColor('statusBarItem.errorBackground') : undefined;
+  status.command = error ? 'pdfLocal.logs' : 'pdfLocal.selectPage';
+  if (error) {
+    status.text = `$(error) ${error.length > 86 ? error.slice(0, 85) + '…' : error}`;
+    status.tooltip = error + '\nClick to open Paper Copilot logs.'; status.show(); return;
+  }
   status.text = `$(book) ${active.page + 1}/${active.pageCount || '…'}${active.complete ? '' : '+'}${active.alignedPage === undefined ? '' : ` ↔ ${active.alignedPage + 1}`} · ${active.queueActive ? '$(sync~spin) Session running' : 'TeXpresso'}`;
   status.tooltip = 'Paper page number; the arrow shows the source-aligned working-draft page.'; status.show();
 }

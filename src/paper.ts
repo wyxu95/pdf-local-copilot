@@ -6,13 +6,14 @@ import { randomUUID, createHash } from 'node:crypto';
 import { LivePreview, type PagePoint } from './live';
 import type { Frame, FrameHeader } from './protocol';
 import { type Task, changes, inside, WorkingTree } from './project';
-import { type Note, type Agent, isClaudeSlashCommand, isImageFile, runAgent } from './agent';
+import { type Note, type Agent, agentPrompt, claudeContent, isClaudeSlashCommand, isImageFile, runAgent } from './agent';
+import { ClaudeSession } from './claude-session';
 import { claudeAuthStatus, claudeSlashCommands, startClaudeLogin, type SlashCommand } from './claude-commands';
 import { type Review, type Edit, type Decision, type ReviewRequest, makeReview, workspaceReview, materialize, reviewPlan, decide, editPosition, loadReview, saveReview, mapLine, associateReview, resolvedNoteIds } from './review';
 import { BuildManager, engineFor, parseProblems, type BuildStep, type TexEngine } from './build';
 import { trackNotes, quoteGeometry, nearbyGeometry, regionGeometry, locateAnnotation } from './anchors';
 import { applyWithUndo, undoApplication, recordWorkspace } from './history';
-import { ConversationStore, type Attachment, type QueuedTurn } from './conversation';
+import { ConversationStore, type Attachment, type ChatMessage, type QueuedTurn } from './conversation';
 import { agentsFromSettings, type CustomAgent, type AgentKind, type AgentProfile } from './agents';
 import { nearestTextPoint, textContext } from './view-geometry';
 import { refineSourceLocation } from './source-location';
@@ -52,6 +53,9 @@ export class Paper {
   private anchorTimer?: NodeJS.Timeout; private anchoring = false; private alignmentGeneration = 0;
   private noteWrites: Promise<void> = Promise.resolve(); private decisions: Promise<void> = Promise.resolve();
   private diagnosticFiles = new Set<string>();
+  private buildError?: string;
+  private previewError?: string;
+  get compileError() { return this.previewError || this.buildError; }
   private sourceGeneration = 0;
   private previewSessions = { before: 0, after: 0 };
   private frameDeliveries = new WeakMap<vscode.WebviewPanel, FrameDelivery>();
@@ -66,13 +70,17 @@ export class Paper {
   localHistory?: LocalHistory;
   private conversation: ConversationStore;
   private claudeCommand?: ClaudeCommandView;
+  private claude?: ClaudeSession;
+  private claudeRequest?: ReviewRequest;
+  private switchingRemote = false;
+  private remoteWork?: Promise<void>;
   private claudeLogin?: { run: ReturnType<typeof startClaudeLogin>; url?: URL };
   private slashCommands = new Map<string, Promise<SlashCommand[]>>();
   private catalogs: Record<string, ModelCatalog> = {};
   private workingTree?: WorkingTree;
   private processingQueue = false; private draining?: Promise<void>;
   private chatReady = false; private pendingNoteSend?: string[];
-  get queueActive() { return this.busy || this.processingQueue; }
+  get queueActive() { return this.busy || this.processingQueue || !!this.remoteWork; }
   get canUndo() { return this.task?.mode === 'workspace' ? !!this.review && reviewPlan(this.review, false).length > 0 : !!this.lastApplication; }
   private markers: { before: Marker[]; after: Marker[] } = { before: [], after: [] };
   private proposalWatcher?: vscode.FileSystemWatcher;
@@ -117,7 +125,13 @@ export class Paper {
       }
       if (m.type === 'pageRelative') { this.currentSide = side; this.ui.activate(this); void this.showPage(this.page + (m.delta > 0 ? 1 : -1)).catch(this.ui.report); return; }
       if (m.type === 'requestPage') { void this.sendPage(panel, m.side === 'before' || m.side === 'after' ? m.side : side, m.page, m.session); return; }
-      if (m.type === 'visiblePage' && Number.isInteger(m.page) && m.page >= 0 && m.page <= 10000) { if (panel.active || panel === this.panel && panel.visible) { this.currentSide = side; this.page = m.page; this.ui.activate(this); } return; }
+      if (m.type === 'visiblePage' && Number.isInteger(m.page) && m.page >= 0 && m.page <= 10000) {
+        if (panel.active || panel === this.panel && panel.visible) {
+          this.currentSide = side; this.page = m.page; this.ui.activate(this);
+          (side === 'before' ? this.before : this.after)?.showPage(m.page);
+        }
+        return;
+      }
       if (m.type === 'sourceJump') { void this.jumpToSource(m, side).catch(this.ui.report); return; }
       if (m.type === 'referencePreview' || m.type === 'referenceImage' || m.type === 'referenceJump') {
         const generation = ++this.referenceGeneration;
@@ -126,7 +140,7 @@ export class Paper {
           else if (generation === this.referenceGeneration) this.post(panel, { type: m.type, requestId: m.requestId, error: error instanceof Error ? error.message : String(error) });
         }); return;
       }
-      if (m.type === 'chatSend') { void this.sendChat(m.instruction, m.agent, m.ids, m.options).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
+      if (m.type === 'chatSend' && panel === this.chatPanel) { void this.sendChat(m.instruction, m.agent, m.ids, m.options, m.immediate).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
       if (m.type === 'slashCommands' && typeof m.agent === 'string' && panel === this.chatPanel) {
         void this.listSlashCommands(m.agent).then(commands => this.post(panel, { type: 'slashCommands', agent: m.agent, commands })); return;
       }
@@ -156,6 +170,7 @@ export class Paper {
       if (m.type === 'addAgent') { void this.addAgent().catch(this.ui.report); return; }
       if (m.type === 'stopQueue') { void this.stopAgent().catch(this.ui.report); return; }
       if (m.type === 'resumeQueue') { this.conversation.value.paused = false; this.startQueue(); return; }
+      if (m.type === 'sendQueuedNow' && typeof m.id === 'string' && typeof m.immediate === 'string') { void this.sendQueuedNow(m.id, m.immediate).catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
       if (m.type === 'removeQueuedTurn' && typeof m.id === 'string') { this.conversation.value.queue = this.conversation.value.queue.filter(turn => turn.id !== m.id); void this.saveConversation(); return; }
       if (m.type === 'newSession') { void this.newSession().catch(e => this.both({ type: 'chatError', message: e instanceof Error ? e.message : String(e) })); return; }
       if (m.type === 'toggleManuscript') { if (this.task?.mode === 'workspace') void this.compare().catch(this.ui.report); else if (this.mainViewSide === 'after') this.showManuscript(); else this.showProposal(); return; }
@@ -305,6 +320,7 @@ export class Paper {
     await this.refreshHistory(); void this.watchHistoryGit().catch(this.ui.report);
     await this.loadVersions(); this.ui.refresh();
     this.resources.push(vscode.workspace.onDidChangeTextDocument(e => {
+      if (!e.contentChanges.length) return;
       if (e.document.uri.scheme === 'file' && inside(this.root, e.document.uri.fsPath) && !inside(path.join(this.root, '.pdf-local-copilot'), e.document.uri.fsPath)) {
         this.before?.update(e.document.uri.fsPath, e.document.getText()); void this.sourceChanged(e.document.uri.fsPath, e.document.getText());
       }
@@ -414,18 +430,25 @@ export class Paper {
         if (side === 'before' && value.complete && (!previous.complete || previous.pages !== value.pages)) this.scheduleAnchors();
         this.scheduleMarkers(side, session, value.sequence, value.revision);
       },
+      compileError: message => { if (this.previewError !== message) { this.previewError = message; this.ui.refresh(); } },
       log: text => this.log(`[${side}] ${text}`), error: e => { this.log(e.message + '\n'); this.both({ type: 'error', message: e.message }); }
     }, { includeDirectories: [build.directory], pdf });
   }
   private async buildNow(build: BuildManager) {
-    try { const result = await build.build(); for (const file of this.diagnosticFiles) this.ui.diagnostics.delete(vscode.Uri.file(file)); this.diagnosticFiles.clear(); return result; }
+    try {
+      const result = await build.build();
+      for (const file of this.diagnosticFiles) this.ui.diagnostics.delete(vscode.Uri.file(file));
+      this.diagnosticFiles.clear(); this.buildError = undefined; return result;
+    }
     catch (e) {
       const output = (e as { output?: string }).output || ''; const grouped = new Map<string, vscode.Diagnostic[]>();
-      for (const problem of parseProblems(output, path.dirname(build.main))) {
+      const problems = parseProblems(output, path.dirname(build.main)), first = problems[0];
+      this.buildError = first ? `${path.basename(first.file)}:${first.line}: ${first.message}` : e instanceof Error ? e.message : String(e);
+      for (const problem of problems) {
         const list = grouped.get(problem.file) || []; list.push(new vscode.Diagnostic(new vscode.Range(Math.max(0, problem.line - 1), 0, Math.max(0, problem.line - 1), 1000), problem.message, vscode.DiagnosticSeverity.Error)); grouped.set(problem.file, list);
       }
       for (const [file, list] of grouped) { this.ui.diagnostics.set(vscode.Uri.file(file), list); this.diagnosticFiles.add(file); } throw e;
-    }
+    } finally { this.ui.refresh(); }
   }
   private scheduleBuild(side: 'before' | 'after') {
     clearTimeout(this.buildTimers.get(side));
@@ -692,11 +715,12 @@ export class Paper {
     const conversation = this.conversation.value, agents = this.agentProfiles();
     return {
       agents, agentName: this.agentProfile(conversation.agent).name, catalogs: this.catalogs, permissions: permissionModes,
-      agentRunOptions: Object.fromEntries(agents.map(profile => [profile.id, this.agentRunOptions(profile.id)])),
+      agentRunOptions: Object.fromEntries(agents.map(profile => [profile.id, this.claude?.url && profile.id === this.claude.profile.id ? this.claude.options : this.agentRunOptions(profile.id)])),
       messages: conversation.messages, attachments: (conversation.attachments || []).map(({ id, name }) => ({ id, name })), queuedNotes: [...this.selectedNotes].map(id => this.notes.find(n => n.id === id)).filter((n): n is Note => !!n).map(n => ({ id: n.id, page: n.page, comment: n.comment })),
       tasks: conversation.queue.map(turn => ({ id: turn.id, text: turn.instruction, count: turn.notes.length })),
       active: conversation.activeTurn?.id, busy: this.queueActive, paused: conversation.paused, draft: conversation.draft, agent: conversation.agent,
-      lockedAgent: conversation.messages.some(m => m.role === 'user') || !!conversation.task?.sessions?.[conversation.agent],
+      lockedAgent: !!this.claude || this.switchingRemote || conversation.messages.some(m => m.role === 'user') || !!conversation.task?.sessions?.[conversation.agent],
+      remoteUrl: this.claude?.url, switchingRemote: this.switchingRemote, immediate: this.claude?.active,
       hasTask: !!this.task, view: this.mainViewSide, direct: true, hasUndo: this.canUndo,
       canNew: !this.newSessionBlock()
     };
@@ -752,6 +776,8 @@ export class Paper {
     const profile = this.agentProfiles().find(profile => profile.id === agent);
     if (profile?.type !== 'claude') return [];
     const local: SlashCommand[] = [
+      { name: 'remote-control', description: 'Connect or disconnect this session at claude.ai/code' },
+      { name: 'rc', description: 'Toggle Remote Control' },
       { name: 'login', description: 'Sign in with Claude' },
       { name: 'status', description: 'Show this profile’s authentication and configuration' },
       { name: 'help', description: 'Show Paper Chat commands' }
@@ -817,7 +843,7 @@ export class Paper {
     }
     const title = `${profile.name} · ${command === '/claude' ? '/help' : command}`;
     if (command === '/help' || command === '/claude') {
-      this.showClaudeCommand({ title, text: '/login — Sign in with Claude.\n/status — Show this profile’s authentication and configuration.\n/help — Show this list.\n\nClaude commands and skills supported in print mode can also be sent from Paper Chat.' });
+      this.showClaudeCommand({ title, text: '/remote-control or /rc — Connect or disconnect this session at claude.ai/code.\n/login — Sign in with Claude.\n/status — Show this profile’s authentication and configuration.\n/help — Show this list.\n\nClaude commands and skills supported in print mode can also be sent from Paper Chat.' });
       return;
     }
     if (command === '/status') {
@@ -848,6 +874,11 @@ export class Paper {
     this.showClaudeCommand({ title, text: ok ? 'Claude sign-in completed.' : 'Claude sign-in failed. Send /login to try again.' });
   }
   private async claudeCommandAction(action: unknown, code: unknown) {
+    if (action === 'openRemote' && this.claude?.url) {
+      if (!await vscode.env.openExternal(vscode.Uri.parse(this.claude.url))) throw new Error('Could not open the Remote Control session.');
+      return;
+    }
+    if (action === 'disconnect' && this.claude?.url) return this.toggleRemote(this.claude.profile, this.claude.options);
     const login = this.claudeLogin, command = this.claudeCommand;
     if (action === 'dismiss' && !login) this.showClaudeCommand();
     if (!login || !command) return;
@@ -863,16 +894,127 @@ export class Paper {
       login.run.sendCode(code.trim());
     }
   }
-  private async sendChat(instruction: unknown, agent: unknown, ids: unknown, options?: unknown) {
+  private streamResponse(response: ChatMessage) {
+    let timer: NodeJS.Timeout | undefined;
+    const update = (value: AgentUpdate) => {
+      Object.assign(response, value);
+      timer ??= setTimeout(() => {
+        timer = undefined; this.both({ type: 'agentOutput', id: response.id, text: response.text, activities: response.activities });
+        void this.conversation.save().catch(e => this.log(String(e)));
+      }, 100);
+    };
+    return { update, stop: () => clearTimeout(timer) };
+  }
+  private claudeSession(profile: AgentProfile, options: RunOptions) {
+    if (this.claude) return this.claude;
+    const conversation = this.conversation.value;
+    const session = new ClaudeSession(profile, this.root, conversation.task?.sessions?.[profile.id], options, {
+      log: text => this.log(text),
+      changed: () => {
+        void this.recordClaudeSession().catch(this.ui.report);
+        this.both({ type: 'chatState', ...this.chatState() });
+      },
+      error: error => {
+        this.both({ type: 'chatError', message: error.message });
+        void this.releaseClaude().catch(this.ui.report);
+      },
+      user: text => {
+        this.addClaudeInput({ id: randomUUID(), role: 'user', text, status: 'completed' });
+        void this.saveConversation().catch(this.ui.report);
+      },
+      incoming: done => this.remoteTurn(done)
+    });
+    this.claude = session;
+    return session;
+  }
+  private addClaudeInput(message: ChatMessage) {
+    const messages = this.conversation.value.messages;
+    const index = messages.findIndex(item => item.role === 'assistant' && item.status === 'running');
+    messages.splice(index < 0 ? messages.length : index, 0, message);
+    if (this.claudeRequest) this.claudeRequest.instruction = [this.claudeRequest.instruction, message.text].filter(Boolean).join('\n');
+  }
+  private async recordClaudeSession() {
+    const session = this.claude, task = this.task;
+    if (!session?.sessionId || !task || task.sessions?.[session.profile.id] === session.sessionId) return;
+    task.sessions ??= {}; task.sessions[session.profile.id] = session.sessionId;
+    await fs.writeFile(path.join(task.dir, 'task.json'), JSON.stringify(task, null, 2));
+    await this.conversation.save();
+  }
+  private async closeClaude() {
+    const session = this.claude;
+    if (!session) return;
+    this.claude = undefined;
+    await session.close();
+    this.both({ type: 'chatState', ...this.chatState() });
+  }
+  private async releaseClaude() {
+    await this.recordClaudeSession();
+    if (!this.claude?.url && !this.switchingRemote && !this.claude?.active) await this.closeClaude();
+  }
+  private async toggleRemote(profile: AgentProfile, options: RunOptions) {
+    if (this.switchingRemote) return;
+    if (this.claudeLogin) throw new Error('Finish signing in before starting Remote Control.');
+    if (this.startingSession || this.busy && !this.claude) throw new Error('Wait for the Claude session to finish starting.');
+    this.switchingRemote = true;
+    const conversation = this.conversation.value;
+    conversation.agent = profile.id;
+    this.both({ type: 'chatState', ...this.chatState() });
+    try {
+      const permission = options.permission || await settingsPermission(profile, this.root);
+      if (this.disposed) return;
+      const session = this.claudeSession(profile, { ...options, permission });
+      await session.toggle();
+      if (session.url) {
+        try {
+          if (!this.task) { await this.createWorkspaceTask(); await this.refreshReview(); }
+          conversation.agentProfile ??= structuredClone(profile);
+        } catch (error) { await this.closeClaude(); throw error; }
+      }
+    } finally {
+      this.switchingRemote = false;
+      await this.releaseClaude();
+      await this.saveConversation();
+      if (conversation.queue.length) this.startQueue();
+    }
+  }
+  private remoteTurn(done: Promise<void>) {
+    const conversation = this.conversation.value;
+    const response: ChatMessage = { id: randomUUID(), role: 'assistant', text: '', status: 'running' };
+    const request: ReviewRequest = { id: response.id, instruction: '', notes: [], anchors: [] };
+    this.claudeRequest = request;
+    conversation.messages.push(response);
+    const stream = this.streamResponse(response), previous = this.remoteWork;
+    const work = done.then(() => { response.status = 'completed'; }, error => {
+      response.status = 'failed'; response.text += '\n' + error.message;
+    }).then(async () => {
+      stream.stop(); if (this.claudeRequest === request) this.claudeRequest = undefined;
+      await previous;
+      await this.releaseClaude();
+      if (!this.disposed) {
+        this.before?.rescan(); this.scheduleBuild('before');
+        await this.refreshReview(true, request); await this.refreshAnchors();
+      }
+    }).catch(this.ui.report).finally(() => {
+      if (this.remoteWork === work) this.remoteWork = undefined;
+      void this.saveConversation().catch(this.ui.report); this.ui.refresh();
+      if (conversation.queue.length) this.startQueue();
+    });
+    this.remoteWork = work;
+    void this.saveConversation().catch(this.ui.report); this.ui.refresh();
+    return stream.update;
+  }
+  private async sendChat(instruction: unknown, agent: unknown, ids: unknown, options?: unknown, immediate?: string) {
     if (typeof instruction !== 'string' || instruction.length > 50000 || !Array.isArray(ids) || !ids.every(id => typeof id === 'string') || !this.agentProfiles().some(profile => profile.id === agent)) throw new Error('Invalid task content.');
     const conversation = this.conversation.value, chosen = agent as Agent, profile = this.agentProfile(chosen);
     if (this.chatState().lockedAgent && chosen !== conversation.agent) throw new Error('The agent is bound to this conversation. Start a new session to switch agents.');
     const command = instruction.trim();
-    if (['/login', '/help', '/status', '/claude'].includes(command)) {
+    const remote = command === '/remote-control' || command === '/rc';
+    if (remote || ['/login', '/help', '/status', '/claude'].includes(command)) {
       if (profile.type !== 'claude') throw new Error('Select a Claude agent to use this command.');
+      if (remote) await this.toggleRemote(profile, runOptions(options ?? this.agentRunOptions(chosen), profile.type));
       this.both({ type: 'chatSent', instruction });
       if (conversation.draft === instruction) { conversation.draft = ''; void this.conversation.save().catch(this.ui.report); }
-      await this.runClaudeCommand(command, profile);
+      if (!remote) await this.runClaudeCommand(command, profile);
       return;
     }
     const slash = profile.type === 'claude' && isClaudeSlashCommand(command);
@@ -880,17 +1022,39 @@ export class Paper {
     const attachments = conversation.attachments || [];
     if (!command && !notes.length && !attachments.length) throw new Error('Enter a revision request or select PDF annotations to send.');
     const selectedOptions = runOptions(options ?? this.agentRunOptions(chosen), profile.type);
+    if (immediate) await this.supplementClaude(immediate, chosen, command, notes, attachments);
     if (conversation.agent !== chosen) conversation.runOptions = undefined;
     conversation.agent = chosen; conversation.agentProfile ??= structuredClone(profile); await this.context.workspaceState.update('lastAgent', chosen);
     const turn: QueuedTurn = { id: randomUUID(), assistantId: randomUUID(), agent: chosen, instruction: command, notes: structuredClone(notes), options: structuredClone(selectedOptions), attachments };
-    conversation.queue.push(turn); conversation.attachments = [];
-    conversation.messages.push({ id: turn.id, role: 'user', text: turn.instruction || (notes.length ? 'Revise the paper using these PDF annotations.' : 'Use the attached files.'), notes: notes.map(n => ({ id: n.id, page: n.page, comment: n.comment })), attachments: attachments.map(({ name }) => ({ name })), status: 'queued' });
+    if (!immediate) conversation.queue.push(turn);
+    conversation.attachments = [];
+    const message: ChatMessage = { id: turn.id, role: 'user', text: turn.instruction || (notes.length ? 'Revise the paper using these PDF annotations.' : 'Use the attached files.'), notes: notes.map(n => ({ id: n.id, page: n.page, comment: n.comment })), attachments: attachments.map(({ name }) => ({ name })), status: immediate ? 'completed' : 'queued' };
+    if (immediate) this.addClaudeInput(message); else conversation.messages.push(message);
     for (const note of notes) this.selectedNotes.delete(note.id); conversation.selectedNotes = [...this.selectedNotes];
     if (conversation.draft === instruction) conversation.draft = '';
     this.both({ type: 'chatSent', instruction }); await this.saveConversation(); this.ui.refresh(); this.startQueue();
   }
+  private async supplementClaude(immediate: string, agent: Agent, command: string, notes: Note[], attachments: Attachment[]) {
+    const session = this.claude;
+    if (!session || session.profile.id !== agent || session.active !== immediate || !this.task) throw new Error('The previous turn ended. Send your draft as a new message.');
+    const { images, files } = await this.prepareAttachments(this.task, notes, attachments);
+    const text = notes.length || files.length ? agentPrompt('claude', session.profile.claude_config_dir, this.task, notes, this.agentInstruction(session.profile, command, files)) : command;
+    const anchors = await this.requestAnchors(notes);
+    session.supplement(immediate, await claudeContent(text, images));
+    this.claudeRequest?.notes.push(...structuredClone(notes));
+    this.claudeRequest?.anchors.push(...anchors);
+  }
+  private async sendQueuedNow(id: string, immediate: string) {
+    const conversation = this.conversation.value, turn = conversation.queue.find(item => item.id === id);
+    if (!turn) return;
+    await this.supplementClaude(immediate, turn.agent, turn.instruction, turn.notes, turn.attachments || []);
+    conversation.queue = conversation.queue.filter(item => item.id !== id);
+    const index = conversation.messages.findIndex(m => m.id === id), message = index < 0 ? undefined : conversation.messages.splice(index, 1)[0];
+    if (message) { message.status = 'completed'; this.addClaudeInput(message); }
+    await this.saveConversation(); this.ui.refresh();
+  }
   private startQueue() {
-    if (this.processingQueue || this.conversation.value.paused || this.disposed) return;
+    if (this.processingQueue || this.remoteWork || this.switchingRemote || this.conversation.value.paused || this.disposed) return;
     this.draining = this.drainQueue().catch(e => { this.conversation.value.paused = true; this.log(String(e)); }).finally(() => {
       this.draining = undefined;
       if (!this.disposed && !this.conversation.value.paused && this.conversation.value.queue.length) this.startQueue();
@@ -899,31 +1063,26 @@ export class Paper {
   private async drainQueue() {
     this.processingQueue = true; this.ui.refresh();
     try {
-      while (!this.disposed && !this.conversation.value.paused && this.conversation.value.queue.length) {
+      while (!this.disposed && !this.remoteWork && !this.switchingRemote && !this.conversation.value.paused && this.conversation.value.queue.length) {
         const conversation = this.conversation.value, turn = conversation.queue.shift()!;
         conversation.activeTurn = turn;
         const user = conversation.messages.find(m => m.id === turn.id); if (user) user.status = 'running';
         const response = { id: turn.assistantId, role: 'assistant' as const, text: '', activities: [] as AgentActivity[], status: 'running' as 'running' | 'completed' | 'failed' };
         conversation.messages.push(response); await this.saveConversation();
-        let outputTimer: NodeJS.Timeout | undefined;
+        const stream = this.streamResponse(response);
         try {
-          await this.executeTurn(turn.agent, turn.notes, turn.instruction, update => {
-            response.text = update.text; response.activities = update.activities;
-            if (!outputTimer) outputTimer = setTimeout(() => {
-              outputTimer = undefined; this.both({ type: 'agentOutput', id: response.id, text: response.text, activities: response.activities });
-              void this.conversation.save().catch(e => this.log(String(e)));
-            }, 100);
-          }, turn.options, turn.id, turn.attachments);
+          await this.executeTurn(turn.agent, turn.notes, turn.instruction, stream.update, turn.options, turn.id, turn.attachments);
           response.status = 'completed'; if (!response.text) response.text = 'This task is complete. Review its changes in the PDF.'; if (user) user.status = 'completed';
         } catch (e) {
           response.status = 'failed'; response.text += `\n${e instanceof Error ? e.message : String(e)}`; if (user) user.status = 'failed'; conversation.paused = true;
         }
-        clearTimeout(outputTimer);
+        stream.stop();
         conversation.activeTurn = undefined; await this.saveConversation();
       }
     } finally { this.processingQueue = false; await this.syncCommittedReview(); this.ui.refresh(); await this.saveConversation(); }
   }
   private newSessionBlock() {
+    if (this.switchingRemote) return 'Wait for Remote Control to finish connecting or disconnecting.';
     if (this.queueActive) return 'The agent is still running. Wait for completion or stop it before starting a new session.';
     if (this.conversation.value.queue.length) return 'There are queued tasks. Run or remove them before starting a new session.';
     if (this.selectedNotes.size) return 'There are annotations waiting to be sent. Send or remove them before starting a new session.';
@@ -934,6 +1093,7 @@ export class Paper {
     if (this.startingSession) return this.startingSession;
     return this.startingSession = (async () => {
       const reason = this.newSessionBlock(); if (reason) throw new Error(reason);
+      await this.closeClaude();
       if (this.task) await this.finishTask();
       const options = this.conversation.value.runOptions;
       await this.conversation.reset(this.conversation.value.agent);
@@ -969,6 +1129,43 @@ export class Paper {
     const panel = this.chatPanel = this.createPanel('chat', this.panel.viewColumn ? this.panel.viewColumn + 1 : vscode.ViewColumn.Beside, undefined, preserveFocus);
     panel.onDidDispose(() => { if (this.chatPanel === panel) { this.chatPanel = undefined; this.chatReady = false; } });
   }
+  private async createWorkspaceTask() {
+    this.workingTree = await WorkingTree.create(this.root, this.main, this.conversation.value.task?.sessions);
+    this.task = this.workingTree.task; this.conversation.value.task = this.task;
+    this.task.startCommit = await gitHead(this.root) || null; this.task.reviewCommit = this.task.startCommit || undefined; this.task.ended = false;
+    await fs.writeFile(path.join(this.task.dir, 'task.json'), JSON.stringify(this.task, null, 2));
+    await this.saveConversation(); await this.context.workspaceState.update(this.key, this.task);
+  }
+  private async requestAnchors(selected: Note[]) {
+    const anchors: ReviewRequest['anchors'] = [];
+    for (const note of selected) if (note.source) {
+      const original = this.workingTree?.original(note.source.file), current = await fs.readFile(path.join(this.root, note.source.file), 'utf8').catch(() => '');
+      anchors.push({ noteId: note.id, file: note.source.file, line: original ? mapLine(current, original.toString('utf8'), note.source.line).line : note.source.line, endLine: original ? mapLine(current, original.toString('utf8'), note.source.endLine || note.source.line).line : note.source.endLine || note.source.line });
+    }
+    return anchors;
+  }
+  private async prepareAttachments(task: Task, selected: Note[], attachments: Attachment[]) {
+    const images: string[] = []; let imageBytes = 0;
+    for (const note of selected) if (note.image) {
+      const source = path.resolve(this.root, note.image); if (!inside(this.root, source)) throw new Error('The image path is outside the current paper project.');
+      const bytes = await fs.readFile(source); imageBytes += bytes.length;
+      if (imageBytes > 6 * 1024 * 1024) throw new Error('The selected PDF screenshots exceed 6 MiB. Send the annotations in smaller batches.');
+      const target = path.join(task.dir, 'images', note.id + '.png'); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, bytes); images.push(target);
+    }
+    const files: string[] = [];
+    for (const attachment of attachments) {
+      const file = path.resolve(this.root, attachment.path);
+      if (!inside(this.root, file)) throw new Error('The attachment path is outside the current paper project.');
+      await fs.access(file);
+      if (isImageFile(file)) images.push(file); else files.push(file);
+    }
+    return { images, files };
+  }
+  private agentInstruction(profile: AgentProfile, instruction: string, files: string[]) {
+    const feedback = this.review?.files.flatMap(f => f.edits.filter(e => e.decision !== 'pending').map(e => `${e.decision}: ${f.file}:${e.beforeLine} ${JSON.stringify(e.removed)} -> ${JSON.stringify(e.inserted)}`)).join('\n') || '';
+    return profile.type === 'claude' && isClaudeSlashCommand(instruction) ? [instruction, ...files.map(file => JSON.stringify(file))].join(' ')
+      : `${instruction}${files.length ? `\n\nAttached files:\n${files.map(file => `- ${file}`).join('\n')}` : ''}\n\nCurrent manuscript updates:\n${this.conversation.value.contextUpdates.join('\n')}\n\nAuthor's prior review decisions:\n${feedback}`;
+  }
   private async executeTurn(chosen: Agent, selected: Note[], instruction: string, assistant: (update: AgentUpdate) => void, options: RunOptions = {}, requestId: string = randomUUID(), attachments: Attachment[] = []) {
     const profile = this.agentProfile(chosen), agent = { value: chosen, label: profile.name };
     this.busy = true; this.ui.refresh();
@@ -985,42 +1182,29 @@ export class Paper {
         }
         if (!this.task) {
           progress.report({ message: 'Recording the working draft…' });
-          this.workingTree = await WorkingTree.create(this.root, this.main, this.conversation.value.task?.sessions);
-          this.task = this.workingTree.task; this.conversation.value.task = this.task;
-          this.task.startCommit = await gitHead(this.root) || null; this.task.reviewCommit = this.task.startCommit || undefined; this.task.ended = false;
-          await fs.writeFile(path.join(this.task.dir, 'task.json'), JSON.stringify(this.task, null, 2));
-          await this.saveConversation(); await this.context.workspaceState.update(this.key, this.task);
+          await this.createWorkspaceTask();
+          if (!this.task) throw new Error('The review was closed.');
         }
         await this.workingTree?.capture();
         request = { id: requestId, instruction, notes: structuredClone(selected), anchors: [] };
-        for (const note of selected) if (note.source) {
-          const original = this.workingTree?.original(note.source.file), current = await fs.readFile(path.join(this.root, note.source.file), 'utf8').catch(() => '');
-          request.anchors.push({ noteId: note.id, file: note.source.file, line: original ? mapLine(current, original.toString('utf8'), note.source.line).line : note.source.line, endLine: original ? mapLine(current, original.toString('utf8'), note.source.endLine || note.source.line).line : note.source.endLine || note.source.line });
-        }
+        request.anchors = await this.requestAnchors(selected);
         this.review ??= { version: 1, files: [] }; this.review.requests ??= []; this.review.requests.push(request); await saveReview(this.task, this.review);
         if (token.isCancellationRequested || this.conversation.value.paused || this.disposed) throw new Error('The task was cancelled and the queue is paused.');
-        const images: string[] = []; let imageBytes = 0;
-        for (const note of selected) if (note.image) {
-          const source = path.resolve(this.root, note.image); if (!inside(this.root, source)) throw new Error('The image path is outside the current paper project.');
-          const bytes = await fs.readFile(source); imageBytes += bytes.length;
-          if (imageBytes > 6 * 1024 * 1024) throw new Error('The selected PDF screenshots exceed 6 MiB. Send the annotations in smaller batches.');
-          const target = path.join(this.task.dir, 'images', note.id + '.png'); await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, bytes); images.push(target);
-        }
-        const files: string[] = [];
-        for (const attachment of attachments) {
-          const file = path.resolve(this.root, attachment.path);
-          if (!inside(this.root, file)) throw new Error('The attachment path is outside the current paper project.');
-          await fs.access(file);
-          if (isImageFile(file)) images.push(file); else files.push(file);
-        }
+        const { images, files } = await this.prepareAttachments(this.task, selected, attachments);
         this.showProposal(true); this.both({ type: 'hasTask', value: true }); this.ui.refresh();
-        const feedback = this.review?.files.flatMap(f => f.edits.filter(e => e.decision !== 'pending').map(e => `${e.decision}: ${f.file}:${e.beforeLine} ${JSON.stringify(e.removed)} -> ${JSON.stringify(e.inserted)}`)).join('\n') || '';
         this.log(`\n=== ${agent.label} · ${this.task.id} · ${images.length} images ===\n`);
-        const agentInstruction = profile.type === 'claude' && isClaudeSlashCommand(instruction) ? [instruction, ...files.map(file => JSON.stringify(file))].join(' ')
-          : `${instruction}${files.length ? `\n\nAttached files:\n${files.map(file => `- ${file}`).join('\n')}` : ''}\n\nCurrent manuscript updates:\n${this.conversation.value.contextUpdates.join('\n')}\n\nAuthor's prior review decisions:\n${feedback}`;
+        const agentInstruction = this.agentInstruction(profile, instruction, files);
         const permission = options.permission || await settingsPermission(profile, this.root);
         this.log(`Permission mode: ${permission}${options.permission ? '' : ' (from settings)'}\n`);
-        this.run = runAgent(agent.value, profile.command, this.task, selected, agentInstruction, s => this.log(s), images, assistant, profile, { ...options, permission });
+        if (profile.type === 'claude') {
+          const content = await claudeContent(agentPrompt('claude', profile.claude_config_dir, this.task, selected, agentInstruction), images);
+          const session = this.claudeSession(profile, { ...options, permission });
+          await session.ready;
+          if (this.remoteWork) await this.remoteWork;
+          if (this.disposed || this.conversation.value.paused) throw new Error('Run stopped.');
+          this.claudeRequest = request;
+          this.run = { done: session.send(content, assistant), stop: () => this.closeClaude() };
+        } else this.run = runAgent(agent.value, profile.command, this.task, selected, agentInstruction, s => this.log(s), images, assistant, profile, { ...options, permission });
         progress.report({ message: 'Reading annotations and screenshots, and editing source files.' }); await this.run.done; succeeded = true;
         this.conversation.value.task = this.task; this.conversation.value.contextUpdates = []; await this.saveConversation();
         await this.context.workspaceState.update(this.key, this.task);
@@ -1028,12 +1212,14 @@ export class Paper {
         try { await this.rebuild(this.task?.mode === 'workspace' ? 'before' : 'after', false); } catch (e) { this.log(`This round did not build successfully: ${String(e)}\n`); }
       } finally {
         cancellation.dispose(); this.run = undefined; this.busy = false;
+        if (this.claudeRequest === request) this.claudeRequest = undefined;
+        await this.releaseClaude();
         if (!this.disposed) { this.before?.rescan(); await this.workingTree?.capture(); await this.refreshReview(true, request); if (succeeded && request) await this.hideProcessedNotes([request]); await this.refreshAnchors(); this.ui.refresh(); }
       }
     });
     if (!this.disposed) vscode.window.setStatusBarMessage('Changes are ready. Click numbered PDF markers to review them.', 5000);
   }
-  async stopAgent() { this.conversation.value.paused = true; await this.saveConversation(); await this.run?.stop(); }
+  async stopAgent() { this.conversation.value.paused = true; await this.saveConversation(); await Promise.all([this.run?.stop(), this.closeClaude()]); }
   showManuscript(preserveFocus = false) {
     this.proposalPanel?.dispose(); this.proposalPanel = undefined; this.mainViewSide = 'before'; this.currentSide = 'before';
     this.panel.title = `Paper · ${path.basename(this.main)}`; this.syncPanel(this.panel, 'before'); this.panel.reveal(undefined, preserveFocus);
@@ -1300,6 +1486,7 @@ export class Paper {
   async finishTask(internal = false) {
     await this.decisions;
     if (this.queueActive && !internal) throw new Error('Pause the current queue before ending the review.');
+    if (!internal) await this.closeClaude();
     if (this.task?.mode === 'workspace') {
       if (this.dirtyProjectDocument()) throw new Error('Save your current edits before ending this review round.');
       await this.workingTree?.capture();
@@ -1339,6 +1526,6 @@ export class Paper {
     this.threads.forEach(t => t.dispose()); this.resources.forEach(r => r.dispose());
     if (this.queueActive || this.conversation.value.queue.length) this.conversation.value.paused = true;
     const login = this.claudeLogin; this.claudeLogin = undefined;
-    await Promise.all([this.run?.stop(), login?.run.stop()]); await this.workingTree?.capture(); await Promise.all([this.before?.stop(), this.after?.stop(), this.beforeBuild?.stop(), this.afterBuild?.stop()]); await this.draining; await this.conversation.save(); this.ui.closed(this);
+    await Promise.all([this.run?.stop(), login?.run.stop(), this.closeClaude(), this.remoteWork]); await this.workingTree?.capture(); await Promise.all([this.before?.stop(), this.after?.stop(), this.beforeBuild?.stop(), this.afterBuild?.stop()]); await this.draining; await this.conversation.save(); this.ui.closed(this);
   }
 }

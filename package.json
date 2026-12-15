@@ -2,7 +2,7 @@
   "name": "pdf-local-copilot",
   "displayName": "Paper Copilot",
   "description": "Annotate your paper, revise with local Codex or Claude, and review live TeXpresso previews.",
-  "version": "0.8.20",
+  "version": "0.8.23",
   "publisher": "local-paper-tools",
   "license": "MIT",
   "engines": {
@@ -730,6 +730,8 @@
     "diff": "^9.0.0"
   },
   "activationEvents": [
+    "onLanguage:latex",
+    "onLanguage:tex",
     "onWebviewPanel:pdfLocal.paper",
     "onWebviewPanel:pdfLocal.chat"
   ],

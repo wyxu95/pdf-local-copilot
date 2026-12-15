@@ -79,7 +79,8 @@ import { restoreFrame } from '../src/frame-cache';
       const request = state.queue.shift(); state.queued.delete(request.key);
       const meta = state.meta[request.side];
       if (!meta || request.session !== meta.session || meta.complete && request.page >= meta.pages || fresh(request.side, state.frames[request.side].get(request.page))) continue;
-      state.pending = request; send({ type: 'requestPage', side: request.side, page: request.page, session: request.session }); break;
+      state.pending = { ...request, sequence: meta.sequence, revision: meta.revision };
+      send({ type: 'requestPage', side: request.side, page: request.page, session: request.session }); break;
     }
   }
   function requestVisible() {
@@ -575,6 +576,14 @@ import { restoreFrame } from '../src/frame-cache';
   }
   const chatInput = document.querySelector('#chat-input'), chatPermission = document.querySelector('#chat-permission');
   const chatModel = document.querySelector('#chat-model'), chatEffort = document.querySelector('#chat-effort');
+  const remote = make('div', 'remote-control'), remoteStatus = make('span', '');
+  const openRemote = action('Open session ↗', () => send({ type: 'claudeCommandAction', action: 'openRemote' }));
+  const disconnect = action('Disconnect', () => send({ type: 'claudeCommandAction', action: 'disconnect' }));
+  remote.hidden = true; remote.setAttribute('role', 'status'); remote.append(remoteStatus, openRemote, disconnect);
+  document.querySelector('#chat-composer').before(remote);
+  const sendNow = action('Send now', () => sendChat(undefined, state.chat.immediate));
+  sendNow.id = 'send-now'; sendNow.title = 'Send to the running Claude turn. Enter adds a separate task to the queue.';
+  document.querySelector('#send-chat').before(sendNow);
   const claudeCommandCard = make('section', 'claude-command');
   claudeCommandCard.id = 'claude-command'; claudeCommandCard.hidden = true;
   document.querySelector('#chat-error').after(claudeCommandCard);
@@ -631,7 +640,10 @@ import { restoreFrame } from '../src/frame-cache';
   function updateChatControls() {
     const chat = state.chat, notes = chat?.queuedNotes || [], ready = !!chatInput.value.trim() || notes.length > 0 || !!chat?.attachments?.length;
     document.querySelector('#send-chat').disabled = !chat || !ready || !!state.draft?.pending;
+    sendNow.hidden = !chat?.immediate || chatInput.value.trimStart().startsWith('/');
+    sendNow.disabled = !ready || !!state.draft?.pending;
     const sendLabel = chat?.busy || chat?.paused ? 'Send and Queue' : 'Send';
+    document.querySelector('.chat-hint').textContent = chat?.immediate ? 'Send now adds to this turn · Enter queues a new task' : 'Enter to send · Shift+Enter for a newline · / for commands · Paste files or images';
     document.querySelector('#send-chat').title = sendLabel; document.querySelector('#send-chat').setAttribute('aria-label', sendLabel);
     document.querySelector('#new-session').disabled = !chat;
     document.querySelector('#stop-chat').hidden = !chat?.busy;
@@ -666,6 +678,11 @@ import { restoreFrame } from '../src/frame-cache';
   }
   function renderChat(chat) {
     state.chat = chat;
+    remote.hidden = !chat.remoteUrl && !chat.switchingRemote;
+    remoteStatus.textContent = chat.switchingRemote ? (chat.remoteUrl ? 'Disconnecting…' : 'Connecting…') : 'Remote Control · Connected';
+    openRemote.hidden = disconnect.hidden = !chat.remoteUrl || chat.switchingRemote;
+    openRemote.title = chat.remoteUrl || '';
+    for (const control of [chatModel, chatEffort, chatPermission]) control.disabled = !remote.hidden;
     document.querySelector('#chat').setAttribute('aria-busy', String(chat.busy));
     const host = document.querySelector('#chat-messages'), bottom = host.scrollHeight - host.clientHeight - host.scrollTop < 50, oldTop = host.scrollTop;
     const expanded = new Set([...host.querySelectorAll('.agent-activity[open]')].map(row => `${row.closest('.chat-message').dataset.messageId}:${row.dataset.activityId}`));
@@ -703,16 +720,18 @@ import { restoreFrame } from '../src/frame-cache';
     if (chat.tasks.length) tasks.append(make('div', 'queue-heading', `Queued Tasks · ${chat.tasks.length}`));
     for (const task of chat.tasks) {
       const row = make('div', 'queued-turn'); row.dataset.turnId = task.id;
-      row.append(make('span', '', task.text || `${task.count}  PDF Annotations`), action('×', () => send({ type: 'removeQueuedTurn', id: task.id }))); tasks.append(row);
+      row.append(make('span', '', task.text || `${task.count}  PDF Annotations`));
+      if (chat.immediate && !task.text.trimStart().startsWith('/')) { const now = action('Send now', () => send({ type: 'sendQueuedNow', id: task.id, immediate: chat.immediate }), 'send-queued-now'); now.title = 'Send this task to the running Claude turn.'; row.append(now); }
+      row.append(action('×', () => send({ type: 'removeQueuedTurn', id: task.id }))); tasks.append(row);
     }
     if (document.activeElement !== chatInput) chatInput.value = chat.draft || '';
     renderModelControls(chat.agentRunOptions[chat.agent]); updateChatControls(); renderAnnotation();
   }
-  function sendChat(ids) {
+  function sendChat(ids, immediate) {
     if (document.querySelector('#send-chat').disabled) return;
     closeAnnotation(); document.querySelector('#chat-error').hidden = true;
     clearTimeout(chatDraftTimer);
-    send({ type: 'chatSend', instruction: chatInput.value, agent: currentAgent(), ids: Array.isArray(ids) ? ids : (state.chat?.queuedNotes || []).map(n => n.id), options: selectedOptions() });
+    send({ type: 'chatSend', instruction: chatInput.value, agent: currentAgent(), ids: Array.isArray(ids) ? ids : (state.chat?.queuedNotes || []).map(n => n.id), options: selectedOptions(), immediate });
   }
   chatInput.oninput = () => { updateChatControls(); updateSlashMenu(); clearTimeout(chatDraftTimer); chatDraftTimer = setTimeout(saveChatDraft, 150); };
   let composing = false;
@@ -826,12 +845,20 @@ import { restoreFrame } from '../src/frame-cache';
     } else if (message.type === 'frame' || message.type === 'pageFrame') {
       if (message.viewId !== viewId) return;
       putFrame(message);
-      if (message.type === 'pageFrame' && state.pending?.key === key(message.side, message.header.page, message.session)) state.pending = null;
+      if (message.type === 'pageFrame' && state.pending?.key === key(message.side, message.header.page, message.session)) {
+        state.pending = null;
+        if (!state.meta[message.side]?.pending && !fresh(message.side, message)) requestVisible();
+      }
       pump();
     } else if (message.type === 'pageError') {
-      if (message.session !== state.meta[message.side]?.session) return;
-      state.failed.add(key(message.side, message.page, message.session));
-      if (state.pending?.key === key(message.side, message.page, message.session)) state.pending = null;
+      const meta = state.meta[message.side], id = key(message.side, message.page, message.session);
+      if (message.session !== meta?.session) return;
+      if (state.pending?.key === id) {
+        const request = state.pending; state.pending = null;
+        // A cancelled export belongs to the revision that requested it.
+        if (request.sequence !== meta.sequence || request.revision !== meta.revision) { requestVisible(); pump(); return; }
+      }
+      state.failed.add(id);
       const record = state.rows.get(message.page); if (message.side === state.side && record && !record.frame) { const failure = make('div', 'page-failure'); failure.append(make('p', '', message.message), action('Reload Page', () => enqueue(state.side, message.page, true))); record.paper.replaceChildren(failure); }
       pump();
     } else if (message.type === 'referencePreview') {

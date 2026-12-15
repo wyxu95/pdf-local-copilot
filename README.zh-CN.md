@@ -151,6 +151,10 @@ Codex 模型选项读取本地模型缓存，Claude 模型选项包含常用别�
 
 选中 Claude 代理后，在 Paper Chat 中发送 `/help`、`/status` 或 `/login`，结果会显示在聊天面板中。登录时打开 Claude 官方授权页面，然后把页面给出的验证码粘贴回登录卡片。CLI 在工作区所在主机上使用当前代理的配置。Claude 非交互模式支持的命令和技能也可以从聊天输入框发送。Paper Chat 的 Claude 会话在论文项目目录中运行，在该目录执行 `claude --resume` 或 `/resume` 即可看到。
 
+发送 `/remote-control` 或 `/rc` 开启当前 Claude 会话的远程控制。点击 **Open session** 打开网页，或在手机 Claude 应用中选择该会话。保持 VS Code 中的论文打开，Paper Chat 会显示两端消息并跟踪项目修改。连接期间沿用开启时的模型、思考强度和权限。点击 **Disconnect** 或再次发送 `/rc` 即可断开并在本机继续。
+
+Claude 运行时，点 **Send now** 把补充内容直接发给当前会话。按 **Enter** 或点发送箭头会将请求作为独立任务排队。
+
 ## 实时渲染与完整构建
 
 需要 VS Code 1.96+、TeX Live / MacTeX（含 latexmk、SyncTeX，以及项目使用的 BibTeX / Biber）和至少一个本地代理。
@@ -158,6 +162,8 @@ Codex 模型选项读取本地模型缓存，Claude 模型选项包含常用别�
 在 VS Code 工作区设置中搜索 `pdfLocal.engine`，或在 `.vscode/settings.json` 添加 `"pdfLocal.engine": "xelatex"`（默认）或 `"pdfLocal.engine": "pdflatex"`。修改后重新打开论文预览生效。主文件的 `% !TeX program` 和 `% !TeX TS-program` 声明优先于此设置。
 
 默认使用 XeLaTeX，TeXpresso 自带的修改版 XeTeX（`texpresso-xetex`）增量预览未保存编辑；[官方设计说明](https://github.com/let-def/texpresso#design)。完整构建由 `latexmk -pdfxe` 处理引用、文献和目录。新页面解码完成后与文字层一起替换，连续更新保持阅读宽度。
+
+编译失败时，状态栏显示错误原因和编译器提供的源码位置。点击错误可打开日志，编译成功后状态栏恢复页码。编辑器的 **Toggle Fold** 命令可折叠和展开 LaTeX 章节、段落及环境。
 
 相同的页面图片会被复用，文字坐标、链接和源码定位信息仍随稿件更新。重载或页面缓存缺失时会自动补回完整图片。
 
