@@ -19,7 +19,7 @@ Native builds link against libraries installed on the build host, including
 MuPDF (AGPL-3.0-or-later or a commercial license), SDL2 (zlib), HarfBuzz (MIT),
 FreeType (FTL/GPL), and ICU (Unicode license). Their licenses and sources are
 available from their respective upstream projects and the host's package manager.
-The release VSIX includes the patched TeXpresso executables. The [build guide](docs/texpresso.md) describes how to build them from the [upstream source](https://github.com/DominikPeters/texpresso/tree/df8b0941ef19b36377014d18a9a264f3591280b1) and the [patches and build scripts](https://github.com/wyxu95/pdf-local-copilot/tree/v0.8.24/scripts). The [GNU AGPL v3](docs/AGPL-3.0.txt) accompanies the native renderer. MuPDF source is available from [Artifex](https://mupdf.com/releases/) and [Ubuntu](https://launchpad.net/ubuntu/+source/mupdf).
+The release VSIX includes the patched TeXpresso executables. The [build guide](docs/texpresso.md) describes how to build them from the [upstream source](https://github.com/DominikPeters/texpresso/tree/df8b0941ef19b36377014d18a9a264f3591280b1) and the [patches and build scripts](https://github.com/wyxu95/pdf-local-copilot/tree/v0.8.25/scripts). The [GNU AGPL v3](docs/AGPL-3.0.txt) accompanies the native renderer. MuPDF source is available from [Artifex](https://mupdf.com/releases/) and [Ubuntu](https://launchpad.net/ubuntu/+source/mupdf).
 
 The interaction design is inspired by [Papilot](https://github.com/PapilotAI/papilot).
 This extension's TypeScript and webview are independently implemented.

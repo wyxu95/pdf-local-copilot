@@ -111,7 +111,7 @@ npm ci
 npm run native:build
 npm run check
 npm run package
-code --install-extension artifacts/paper-copilot-0.8.24-darwin-arm64.vsix
+code --install-extension artifacts/paper-copilot-0.8.25-darwin-arm64.vsix
 ```
 
 ### Download a release
@@ -122,7 +122,7 @@ Choose `darwin-arm64`, `linux-x64`, or `linux-arm64` to match the workspace host
 Connect the window to WSL or SSH before installing a remote package. Run
 **Paper Copilot: Check Setup** to inspect the backend host and its tools.
 
-Pushing a version tag matching `package.json`, such as `v0.8.24`, runs the
+Pushing a version tag matching `package.json`, such as `v0.8.25`, runs the
 [Release workflow](.github/workflows/release.yml): it checks TypeScript, builds
 the native engines, tests the Linux backends, and uploads each VSIX directly to
 a draft GitHub Release. After every target succeeds, GitHub publishes the release and the workflow sends the three verified packages to the VS Code Marketplace using Trusted Publishing.
@@ -139,7 +139,7 @@ After pulling changes, rebuild with `npm ci`, `npm run native:build`, and `npm r
 
 For a Mac used both directly and through Remote SSH, install and verify the same
 build in both extension stores with
-`npm run install:mac -- artifacts/paper-copilot-0.8.24-darwin-arm64.vsix`.
+`npm run install:mac -- artifacts/paper-copilot-0.8.25-darwin-arm64.vsix`.
 Reload both windows. **Check Setup** reports the version and installation path
 used by each window.
 
@@ -231,6 +231,7 @@ TeXpresso is maintained as a **pinned upstream revision plus tracked patches**. 
 | [scripts/texpresso-link-geometry.patch](scripts/texpresso-link-geometry.patch) | Uses text-character quads for tight DVI link regions, separating adjacent citation numbers |
 | [scripts/texpresso-unicode.patch](scripts/texpresso-unicode.patch) | Decodes multi-letter XDV glyph names such as `t_t` and `f_f_i` into selectable Unicode text |
 | [scripts/texpresso-format-cache.patch](scripts/texpresso-format-cache.patch) | Coordinates concurrent cold starts and atomically publishes shared TeX format files |
+| [scripts/texpresso-page-colors.patch](scripts/texpresso-page-colors.patch) | Preserves nested colors across page breaks in the live preview and printed PDF |
 | `vendor/texpresso/` | Generated, ignored upstream source checkout |
 | `native/` | Generated binaries, copied TeXpresso license, and build provenance |
 | [src/live.ts](src/live.ts) | Starts and communicates with the headless renderer |
@@ -263,7 +264,7 @@ To test the packaged extension:
 
 ```sh
 npm run package
-PDF_COPILOT_VSIX=artifacts/paper-copilot-0.8.24-darwin-arm64.vsix npm run test:ui
+PDF_COPILOT_VSIX=artifacts/paper-copilot-0.8.25-darwin-arm64.vsix npm run test:ui
 ```
 
 The release workflow checks TypeScript on all three platforms and runs the test suite on both Linux architectures. Full rendering/UI verification requires the native engine and TeX installation described above.

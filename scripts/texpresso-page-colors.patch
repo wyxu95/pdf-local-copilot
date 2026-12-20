@@ -1,0 +1,169 @@
+diff --git a/src/dvi/dvi_context.c b/src/dvi/dvi_context.c
+index dbe575c..39d4a36 100644
+--- a/src/dvi/dvi_context.c
++++ b/src/dvi/dvi_context.c
+@@ -118,9 +118,7 @@ void dvi_context_end_frame(fz_context *ctx, dvi_context *dc)
+   dvi_scratch_clear(ctx, &dc->scratch);
+   dvi_context_set_device(ctx, dc, NULL);
+ 
+-  if (dc->colorstack.depth > 0)
+-    fprintf(stderr, "default color stack: ending frame with %d colors\n", dc->colorstack.depth);
+-
++  /* The default color stack can continue on the next page. */
+   for (int i = 0; i < dc->pdfcolorstacks.capacity; i++)
+     if (dc->pdfcolorstacks.stacks[i].depth > 0)
+       fprintf(stderr, "default color stack: ending frame with %d colors\n",
+diff --git a/src/frontend/incdvi.c b/src/frontend/incdvi.c
+index 7cbdab6..714f774 100644
+--- a/src/frontend/incdvi.c
++++ b/src/frontend/incdvi.c
+@@ -49,6 +49,8 @@ struct incdvi_s
+ {
+   int offset;
+   int fontdef_offset;
++  int color_offset, color_depth, color_cap;
++  struct { int offset, size; } *colors;
+   int page_len, page_cap;
+   int *pages;
+   dvi_context *dc;
+@@ -98,6 +100,7 @@ void incdvi_free(fz_context *ctx, incdvi_t *d)
+     fz_drop_display_list(ctx, d->cache[i].list);
+   }
+   fz_drop_buffer(ctx, d->cache_annotations);
++  fz_free(ctx, d->colors);
+   if (d->pages)
+     fz_free(ctx, d->pages);
+   for (int i = 0; i < d->destination_count; i++) fz_free(ctx, d->destinations[i].name);
+@@ -110,6 +113,7 @@ void incdvi_reset(incdvi_t *d)
+ {
+   d->offset = 0;
+   d->fontdef_offset = 0;
++  d->color_offset = d->color_depth = 0;
+   d->page_len = 0;
+ }
+ 
+@@ -125,6 +129,8 @@ void incdvi_update(fz_context *ctx, incdvi_t *d, fz_buffer *buf)
+ 
+   if (d->offset > len)
+   {
++    if (d->color_offset > len)
++      d->color_offset = d->color_depth = 0;
+     while (d->page_len > 0 && d->pages[d->page_len - 1] >= len)
+       d->page_len -= 1;
+     if (d->page_len == 0)
+@@ -204,27 +210,54 @@ int incdvi_page_count(incdvi_t *d)
+   return (d->page_len / 2);
+ }
+ 
+-static void incdvi_parse_fontdef(fz_context *ctx, incdvi_t *restrict d, fz_buffer *buf, int offset)
++/* XeTeX's color pushes can precede a page break. Keep the unmatched
++ * instructions so a page can start with the correct nested colors even
++ * when the preceding page was never drawn. */
++static void track_color(fz_context *ctx, incdvi_t *d, const unsigned char *op, int size)
++{
++  const unsigned char *s = op + 2 + (*op - XXX1), *end = op + size;
++  while (s < end && *s == ' ') s++;
++  if (end - s < 6 || memcmp(s, "color ", 6)) return;
++  s += 6;
++  while (s < end && *s == ' ') s++;
++  if (end - s >= 3 && !memcmp(s, "pop", 3)) {
++    if (d->color_depth) d->color_depth--;
++  } else if (end - s >= 5 && !memcmp(s, "push ", 5)) {
++    if (d->color_depth == d->color_cap) {
++      int cap = d->color_cap ? d->color_cap * 2 : 16;
++      d->colors = fz_realloc(ctx, d->colors, cap * sizeof *d->colors);
++      d->color_cap = cap;
++    }
++    d->colors[d->color_depth].offset = d->color_offset;
++    d->colors[d->color_depth].size = size;
++    d->color_depth++;
++  }
++}
++
++static void prepare_page(fz_context *ctx, incdvi_t *restrict d, fz_buffer *buf, int offset)
+ {
+   if (!buf || offset < 0 || offset > buf->len)
+     fz_throw(ctx, FZ_ERROR_GENERIC, "DVI font definitions are outside the available output");
+   enum dvi_version version = dvi_context_state(d->dc)->version;
+-  while (d->fontdef_offset < offset)
++  /* Backward navigation rewinds the color scan. Loaded fonts remain valid. */
++  if (d->color_offset > offset)
++    d->color_offset = d->color_depth = 0;
++  while (d->color_offset < offset)
+   {
+-    int ilen = dvi_instr_size(
+-        buf->data + d->fontdef_offset,
+-        offset - d->fontdef_offset,
+-        version
+-        );
+-    if (ilen <= 0 || ilen > offset - d->fontdef_offset)
++    const unsigned char *op = buf->data + d->color_offset;
++    int ilen = dvi_instr_size(op, offset - d->color_offset, version);
++    if (ilen <= 0 || ilen > offset - d->color_offset)
+       break;
+-    if (buf->data[d->fontdef_offset] >= XXX1 && buf->data[d->fontdef_offset] <= XXX4)
+-      dvi_interp_init(ctx, d->dc, buf->data + d->fontdef_offset, offset - d->fontdef_offset);
+-    if (dvi_is_fontdef(buf->data[d->fontdef_offset]))
+-    {
+-      dvi_interp(ctx, d->dc, buf->data + d->fontdef_offset);
++    if (*op >= XXX1 && *op <= XXX4) {
++      track_color(ctx, d, op, ilen);
++      if (d->color_offset >= d->fontdef_offset)
++        dvi_interp_init(ctx, d->dc, op, ilen);
+     }
+-    d->fontdef_offset += ilen;
++    if (d->color_offset >= d->fontdef_offset && dvi_is_fontdef(*op))
++      dvi_interp(ctx, d->dc, op);
++    d->color_offset += ilen;
++    if (d->color_offset > d->fontdef_offset)
++      d->fontdef_offset = d->color_offset;
+   }
+ }
+ 
+@@ -257,12 +290,14 @@ void incdvi_render_page(fz_context *ctx, incdvi_t *d, fz_buffer *buf, int page,
+   int eop = d->pages[page * 2 + 1];
+   if (offset < 0 || eop < offset || eop >= buf->len)
+     fz_throw(ctx, FZ_ERROR_GENERIC, "DVI page %d was truncated", page + 1);
+-  incdvi_parse_fontdef(ctx, d, buf, offset);
++  prepare_page(ctx, d, buf, offset);
+ 
+   dvi_context *dc = d->dc;
+   enum dvi_version version = dvi_context_state(dc)->version;
+   fz_try(ctx) {
+     dvi_context_begin_frame(ctx, d->dc, dev);
++    for (int i = 0; i < d->color_depth; i++)
++      dvi_interp(ctx, dc, buf->data + d->colors[i].offset);
+     while (offset < eop) {
+       int ilen = dvi_instr_size(buf->data + offset, eop - offset, version);
+       if (ilen <= 0 || ilen > eop - offset)
+@@ -361,6 +396,11 @@ static fz_buffer *page_key(fz_context *ctx, incdvi_t *d, fz_buffer *buf, int pag
+    * Do not reuse or retain pages with that additional cross-page dependency. */
+   if (d->dc->path || d->dc->text) return NULL;
+   if (first > end || (size_t)(end-first) > PAGE_PROGRAM_LIMIT) return NULL;
++  size_t remaining = PAGE_PROGRAM_LIMIT - (size_t)(end-first);
++  for (int i=0;i<d->color_depth;i++) {
++    if ((size_t)d->colors[i].size > remaining) return NULL;
++    remaining -= d->colors[i].size;
++  }
+   fz_buffer *key=fz_new_buffer(ctx, (size_t)(end-first)+256);
+   bool eligible=true, selected=false;
+   unsigned char fonts[1250]={0};
+@@ -371,6 +411,9 @@ static fz_buffer *page_key(fz_context *ctx, incdvi_t *d, fz_buffer *buf, int pag
+     fz_append_data(ctx,key,&d->dc->scale,sizeof d->dc->scale);
+     fz_append_data(ctx,key,&d->dc->root.version,sizeof d->dc->root.version);
+     fz_append_data(ctx,key,&d->dc->colorstack.origin,sizeof d->dc->colorstack.origin);
++    fz_append_data(ctx,key,&d->color_depth,sizeof d->color_depth);
++    for (int i=0;i<d->color_depth;i++)
++      fz_append_data(ctx,key,buf->data+d->colors[i].offset,d->colors[i].size);
+     fz_append_data(ctx,key,&d->dc->pdfcolorstacks.capacity,sizeof d->dc->pdfcolorstacks.capacity);
+     for (int i=0;i<d->dc->pdfcolorstacks.capacity;i++)
+       fz_append_data(ctx,key,&d->dc->pdfcolorstacks.stacks[i].origin,sizeof(dvi_colorstate));
+@@ -423,7 +466,7 @@ fz_display_list *incdvi_display_list(fz_context *ctx, incdvi_t *d, fz_buffer *bu
+   float w,h;
+   incdvi_page_dim(ctx,d,buf,page,&w,&h,NULL);
+   fz_rect bounds=fz_make_rect(0,0,w,h);
+-  incdvi_parse_fontdef(ctx,d,buf,d->pages[page*2]);
++  prepare_page(ctx,d,buf,d->pages[page*2]);
+   fz_buffer *key=NULL;
+   fz_display_list *list=NULL;
+   fz_device *device=NULL;

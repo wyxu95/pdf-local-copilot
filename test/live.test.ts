@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { PNG } from 'pngjs';
 import { LivePreview } from '../src/live';
 import type { Frame } from '../src/protocol';
 
@@ -70,6 +71,35 @@ test('real TeXpresso renders text, resolves SyncTeX, prints unsaved edits and re
     await fs.mkdir('output', { recursive: true }); await fs.writeFile('output/native-page.png', disk.bytes);
     assert.deepEqual(errors, []);
   } finally { await preview.stop(); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('live pages inherit nested colors and refresh when only the preceding page changes', { timeout: 30000 }, async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-colors-')), main = path.join(root, 'main.tex');
+  const source = String.raw`\documentclass{article}
+\usepackage{xcolor}
+\pagestyle{empty}
+\begin{document}
+Start {\color{teal}outer {\color{blue}inner.
+\newpage
+\noindent Inner} outer} normal.
+\newpage
+\noindent\textcolor{blue}{Inner} \textcolor{teal}{outer} normal.
+\newpage
+\noindent\textcolor{blue}{Inner} \textcolor{red}{outer} normal.
+\end{document}
+`;
+  await fs.writeFile(main, source);
+  const preview = new LivePreview(path.resolve('native/texpresso'), root, main, {
+    frame: () => {}, state: () => {}, log: () => {}, error: assert.fail
+  });
+  t.after(async () => { await preview.stop(); await fs.rm(root, { recursive: true, force: true }); });
+  await preview.start();
+  const pixels = async (page: number) => PNG.sync.read((await preview.readPage(page)).bytes).data;
+  const teal = await pixels(2), red = await pixels(3);
+  assert.ok(!teal.equals(red));
+  assert.ok(teal.equals(await pixels(1)), 'Nested colors should continue across the page break');
+  preview.update(main, source.replace('teal', 'red'));
+  assert.ok(red.equals(await pixels(1)), 'An unchanged page should reflect the new outer color');
 });
 
 test('the visible page follows rapid unsaved edits and reports a TeX error until the next successful pass', { timeout: 50000 }, async t => {

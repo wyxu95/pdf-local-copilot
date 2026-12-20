@@ -17,7 +17,7 @@ if (current !== revision) {
 }
 const printCache = path.join(root, 'scripts', 'texpresso-print-cache.patch');
 const cacheApplied = spawnSync('git', ['apply', '--reverse', '--check', printCache], { cwd: source }).status === 0;
-for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch', 'texpresso-print.patch', 'texpresso-print-cache.patch']) {
+for (const name of ['texpresso-text-layer.patch', 'texpresso-pdf-links.patch', 'texpresso-link-geometry.patch', 'texpresso-unicode.patch', 'texpresso-format-cache.patch', 'texpresso-print.patch', 'texpresso-print-cache.patch', 'texpresso-page-colors.patch']) {
   const patch = path.join(root, 'scripts', name);
   // The cache patch revises the original print implementation in main.c.
   const options = cacheApplied && name === 'texpresso-print.patch' ? ['--exclude=src/frontend/main.c'] : [];
@@ -55,5 +55,5 @@ for (const binary of ['texpresso', 'texpresso-xetex']) {
 }
 await copyFile(path.join(source, 'LICENSE'), path.join(native, 'TEXPRESSO-LICENSE'));
 const capabilities = execFileSync(path.join(native, 'texpresso'), ['-capabilities'], { encoding: 'utf8' });
-await writeFile(path.join(native, 'build.json'), JSON.stringify({ platform: process.platform, arch: process.arch, revision, textLayerPatch: true, pdfLinksPatch: true, linkGeometryPatch: true, unicodePatch: true, formatCachePatch: true, ...(sdl2Library ? { sdl2Library } : {}), capabilities: JSON.parse(capabilities), note: 'Built against this host’s installed native libraries. Rebuild on a different host.' }, null, 2));
+await writeFile(path.join(native, 'build.json'), JSON.stringify({ platform: process.platform, arch: process.arch, revision, textLayerPatch: true, pdfLinksPatch: true, linkGeometryPatch: true, unicodePatch: true, formatCachePatch: true, pageColorsPatch: true, ...(sdl2Library ? { sdl2Library } : {}), capabilities: JSON.parse(capabilities), note: 'Built against this host’s installed native libraries. Rebuild on a different host.' }, null, 2));
 console.log(`Native build ready: ${native}`);

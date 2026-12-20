@@ -1,6 +1,6 @@
 # TeXpresso source integration
 
-The extension uses a pinned source checkout and seven patches, managed by
+The extension uses a pinned source checkout and eight patches, managed by
 [`scripts/build-native.mjs`](../scripts/build-native.mjs).
 
 On macOS, the build driver links SDL2 through Homebrew's shared library path and
@@ -13,12 +13,13 @@ installations provide this path.
 - Headless/VS Code base: <https://github.com/DominikPeters/texpresso/tree/vscode>
 - Pinned revision: `df8b0941ef19b36377014d18a9a264f3591280b1`
 - Local source directory: `vendor/texpresso/`
-- Local changes: [`scripts/texpresso-text-layer.patch`](../scripts/texpresso-text-layer.patch), [`scripts/texpresso-pdf-links.patch`](../scripts/texpresso-pdf-links.patch), [`scripts/texpresso-link-geometry.patch`](../scripts/texpresso-link-geometry.patch), [`scripts/texpresso-unicode.patch`](../scripts/texpresso-unicode.patch), [`scripts/texpresso-format-cache.patch`](../scripts/texpresso-format-cache.patch), [`scripts/texpresso-print.patch`](../scripts/texpresso-print.patch), and [`scripts/texpresso-print-cache.patch`](../scripts/texpresso-print-cache.patch)
+- Local changes: [`scripts/texpresso-text-layer.patch`](../scripts/texpresso-text-layer.patch), [`scripts/texpresso-pdf-links.patch`](../scripts/texpresso-pdf-links.patch), [`scripts/texpresso-link-geometry.patch`](../scripts/texpresso-link-geometry.patch), [`scripts/texpresso-unicode.patch`](../scripts/texpresso-unicode.patch), [`scripts/texpresso-format-cache.patch`](../scripts/texpresso-format-cache.patch), [`scripts/texpresso-print.patch`](../scripts/texpresso-print.patch), [`scripts/texpresso-print-cache.patch`](../scripts/texpresso-print-cache.patch), and [`scripts/texpresso-page-colors.patch`](../scripts/texpresso-page-colors.patch)
 
-The patches extend character extraction, link metadata, XDV text decoding, shared format-cache startup, and printing.
+The patches extend character extraction, link metadata, XDV text decoding, cross-page color handling, shared format-cache startup, and printing.
 
 | Upstream file | Addition |
 | --- | --- |
+| `src/frontend/incdvi.c`, `src/dvi/dvi_context.c` | Restores nested XeTeX colors at page boundaries and includes inherited colors in the page cache key for live previews and printing |
 | `src/frontend/main.c`, `editor.c`, `editor.h`, `driver.c` | Exports all live pages through MuPDF and keeps the finished PDF for printing after the compiler restores its editing checkpoint |
 | `src/frontend/renderer.h` | Declares `txp_renderer_characters` |
 | `src/frontend/renderer.c` | Exports character code points and page-space rectangles, bounded to 12,000 entries per page, and distributes a ligature's advance across its letters |
@@ -56,6 +57,7 @@ git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-unicode.
 git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-format-cache.patch
 git -C vendor/texpresso apply --reverse --check --exclude=src/frontend/main.c ../../scripts/texpresso-print.patch
 git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-print-cache.patch
+git -C vendor/texpresso apply --reverse --check ../../scripts/texpresso-page-colors.patch
 native/texpresso -capabilities
 ```
 
