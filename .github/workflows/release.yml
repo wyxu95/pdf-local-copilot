@@ -137,3 +137,24 @@ jobs:
         run: |
           npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath \
             paper-copilot-"${RELEASE_TAG#v}"-{darwin-arm64,linux-x64,linux-arm64}.vsix
+      - name: Check public downloads against the release assets
+        timeout-minutes: 25
+        run: |
+          version=${RELEASE_TAG#v}
+          # A VSIX can be downloadable while it is still missing from VS Code's install catalog.
+          for attempt in {1..30}; do
+            if npx --yes @vscode/vsce@4.1.1 show wyxu95.paper-copilot --json |
+              jq -e --arg v "$version" '[.versions[] | select(.version == $v and (.flags % 2 == 1)) | .targetPlatform] | sort == ["darwin-arm64", "linux-arm64", "linux-x64"]'; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then echo "::error::Marketplace validation is incomplete. Check the target platforms and retry this job."; exit 1; fi
+            sleep 35
+          done
+          url="https://marketplace.visualstudio.com/_apis/public/gallery/publishers/wyxu95/vsextensions/paper-copilot/$version/vspackage"
+          for target in darwin-arm64 linux-x64 linux-arm64; do
+            echo "Waiting for Marketplace validation of $target"
+            curl --fail --silent --show-error --location --compressed --max-time 120 \
+              --retry 20 --retry-all-errors --retry-delay 45 --retry-max-time 900 \
+              "$url?targetPlatform=$target" --output marketplace.vsix
+            cmp "paper-copilot-$version-$target.vsix" marketplace.vsix
+          done
