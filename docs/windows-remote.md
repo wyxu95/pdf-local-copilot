@@ -75,8 +75,8 @@ On a Mac, SSH access is configured through **Remote Login** in System Settings.
 
 Install TeXpresso's runtime dependencies, TeX Live or MacTeX, and the selected
 agent CLI on the remote machine. The extension's bundled native binaries are used
-on that machine. The existing Mac prerequisites are in the main README; Ubuntu
-24.04 uses the packages above.
+on that machine. See the [Mac prerequisites](guide.md#prerequisites) or the
+Ubuntu 24.04 packages above.
 
 For example, with Windows VS Code connected to a Mac:
 
