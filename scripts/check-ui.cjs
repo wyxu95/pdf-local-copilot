@@ -56,7 +56,7 @@ let browser, page;
   assert.equal(migrated.review.files.length, 1); assert.equal(migrated.review.files[0].file, 'main.tex');
   assert.equal(Buffer.from(migrated.review.files[0].proposed, 'base64').toString(), 'Unapplied legacy proposal to archive.');
   assert.equal(await fs.readFile(main, 'utf8'), original, 'Migration overwrote the author’s real manuscript');
-  await assert.rejects(fs.access(path.join('output/host/profile/User/globalStorage/local-paper-tools.pdf-local-copilot/tasks/legacy-review')), undefined, 'Retired global task copy was not removed after successful archival');
+  await assert.rejects(fs.access(path.join('output/host/profile/User/globalStorage/wyxu95.paper-copilot/tasks/legacy-review')), undefined, 'Retired global task copy was not removed after successful archival');
   const sourceTab = page.getByRole('tab', { name: /^main\.tex(?:,|$)/ }).last(); await sourceTab.waitFor();
   await sourceTab.click();
   const pdfBox = await frame.locator('body').boundingBox(), texBox = await sourceTab.boundingBox();

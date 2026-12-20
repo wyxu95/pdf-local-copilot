@@ -145,7 +145,7 @@ export function activate(context: vscode.ExtensionContext) {
   register('newSession', () => active?.newSession());
   register('addClaudeAgent', () => active?.addAgent('claude'));
   register('addAgent', () => active?.addAgent());
-  register('agentSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:local-paper-tools.pdf-local-copilot agent'));
+  register('agentSettings', () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id} agent`));
   register('manuscript', () => active?.showManuscript()); register('proposal', () => active?.showProposal());
   register('acceptEdit', (item?: ReviewItem & { reviewId?: string }) => (item?.paper || active)?.setDecision(item?.edit?.id || item?.reviewId || active?.selectedEdit || '', 'accepted'));
   register('rejectEdit', (item?: ReviewItem & { reviewId?: string }) => (item?.paper || active)?.setDecision(item?.edit?.id || item?.reviewId || active?.selectedEdit || '', 'rejected'));

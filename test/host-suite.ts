@@ -10,14 +10,14 @@ export async function run() {
   await vscode.workspace.getConfiguration('git').update('openRepositoryInParentFolders', 'never', vscode.ConfigurationTarget.Global);
   await vscode.workspace.getConfiguration('pdfLocal').update('codexPath', path.join(root, 'output/host/fake-codex'), vscode.ConfigurationTarget.Global);
   await vscode.workspace.getConfiguration('pdfLocal').update('engine', 'pdflatex', vscode.ConfigurationTarget.Global);
-  const extension = vscode.extensions.getExtension('local-paper-tools.pdf-local-copilot');
+  const extension = vscode.extensions.getExtension('wyxu95.paper-copilot');
   await vscode.commands.executeCommand('notifications.clearAll');
   if (!extension) throw new Error('Extension did not load.');
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   await vscode.commands.executeCommand('workbench.action.closeSidebar');
   await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar');
   await vscode.window.showTextDocument(vscode.Uri.file(paper));
-  const oldReference = path.join(root, 'output/host/profile/User/globalStorage/local-paper-tools.pdf-local-copilot/tasks/legacy-review/proposal/refs.bib');
+  const oldReference = path.join(root, 'output/host/profile/User/globalStorage/wyxu95.paper-copilot/tasks/legacy-review/proposal/refs.bib');
   await vscode.window.showTextDocument(vscode.Uri.file(oldReference), { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true, preview: false });
   vscode.window.onDidChangeTextEditorSelection(event => {
     if (path.dirname(event.textEditor.document.uri.fsPath) === path.dirname(paper)) {

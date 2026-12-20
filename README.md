@@ -4,7 +4,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-[![CI](https://github.com/wyxu95/pdf-local-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/wyxu95/pdf-local-copilot/actions/workflows/ci.yml)
+[![Release](https://github.com/wyxu95/pdf-local-copilot/actions/workflows/release.yml/badge.svg)](https://github.com/wyxu95/pdf-local-copilot/actions/workflows/release.yml)
 
 Paper Copilot is a VS Code extension for revising LaTeX papers with your installed **Codex or Claude Code CLI**. Read the rendered paper, attach a request to a passage or figure, and review the resulting edits beside a live [TeXpresso](https://github.com/let-def/texpresso) preview.
 
@@ -81,6 +81,8 @@ Click the printer in the PDF title bar or press **Ctrl+P** to print the current 
 
 ## Build and install
 
+Install [Paper Copilot](https://marketplace.visualstudio.com/items?itemName=wyxu95.paper-copilot) in the VS Code window where you open your project. For Remote SSH or WSL, install it on the workspace host. If you have the development build (`local-paper-tools.pdf-local-copilot`), disable it before enabling `wyxu95.paper-copilot`. Existing `pdfLocal.*` settings and project files in `.pdf-local-copilot/` keep their original names.
+
 Release packages target **macOS Apple Silicon**, **Ubuntu 24.04 x64**, and **Ubuntu 24.04 ARM64**. Windows VS Code uses its WSL2 or Remote SSH workspace host to run the backend. Choose the VSIX for that host; the PDF, chat, and native VS Code components remain in the Windows window. See the [Windows and remote installation guide](docs/windows-remote.md).
 
 Native binaries link against the target host's libraries. The Git repository contains the extension source and the TeXpresso patches; `vendor/`, `native/`, and generated VSIX files are local build outputs.
@@ -109,7 +111,7 @@ npm ci
 npm run native:build
 npm run check
 npm run package
-code --install-extension artifacts/pdf-local-copilot-0.8.3-darwin-arm64.vsix
+code --install-extension artifacts/paper-copilot-0.8.24-darwin-arm64.vsix
 ```
 
 ### Download a release
@@ -120,10 +122,10 @@ Choose `darwin-arm64`, `linux-x64`, or `linux-arm64` to match the workspace host
 Connect the window to WSL or SSH before installing a remote package. Run
 **Paper Copilot: Check Setup** to inspect the backend host and its tools.
 
-Pushing a version tag matching `package.json`, such as `v0.8.3`, runs the
+Pushing a version tag matching `package.json`, such as `v0.8.24`, runs the
 [Release workflow](.github/workflows/release.yml): it checks TypeScript, builds
 the native engines, tests the Linux backends, and uploads each VSIX directly to
-a draft GitHub Release. The release becomes public after every target succeeds.
+a draft GitHub Release. After every target succeeds, GitHub publishes the release and the workflow sends the three verified packages to the VS Code Marketplace using Trusted Publishing.
 Release notes come from `docs/releases/<tag>.md` when available. Release-candidate
 tags containing `-rc.` keep their release in draft for validation.
 
@@ -137,7 +139,7 @@ After pulling changes, rebuild with `npm ci`, `npm run native:build`, and `npm r
 
 For a Mac used both directly and through Remote SSH, install and verify the same
 build in both extension stores with
-`npm run install:mac -- artifacts/pdf-local-copilot-0.8.3-darwin-arm64.vsix`.
+`npm run install:mac -- artifacts/paper-copilot-0.8.24-darwin-arm64.vsix`.
 Reload both windows. **Check Setup** reports the version and installation path
 used by each window.
 
@@ -261,10 +263,10 @@ To test the packaged extension:
 
 ```sh
 npm run package
-PDF_COPILOT_VSIX=artifacts/pdf-local-copilot-0.8.3-darwin-arm64.vsix npm run test:ui
+PDF_COPILOT_VSIX=artifacts/paper-copilot-0.8.24-darwin-arm64.vsix npm run test:ui
 ```
 
-The GitHub workflow checks TypeScript, bundles the extension, and runs a selected native-independent test set. Full rendering/UI verification requires the native engine and TeX installation described above.
+The release workflow checks TypeScript on all three platforms and runs the test suite on both Linux architectures. Full rendering/UI verification requires the native engine and TeX installation described above.
 
 ## Credits and licenses
 

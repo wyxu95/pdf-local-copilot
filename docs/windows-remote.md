@@ -21,7 +21,7 @@ flowchart LR
 | SSH to an Apple Silicon Mac | `darwin-arm64.vsix` | On the Mac |
 | SSH to Ubuntu 24.04, x86_64 or aarch64 | Matching Linux VSIX | On the Linux host |
 
-The package filename starts with `pdf-local-copilot-<version>-`. Choose the
+The package filename starts with `paper-copilot-<version>-`. Choose the
 package for the **workspace host**, including its CPU architecture. Run
 `uname -m` in the remote terminal to check the architecture.
 
@@ -92,7 +92,7 @@ Update both with the same Mac VSIX. From a checkout of this repository on the Ma
 run:
 
 ```sh
-npm run install:mac -- /path/to/pdf-local-copilot-VERSION-darwin-arm64.vsix
+npm run install:mac -- /path/to/paper-copilot-VERSION-darwin-arm64.vsix
 ```
 
 The command installs the same archive in desktop VS Code and the available Remote

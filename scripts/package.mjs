@@ -9,4 +9,4 @@ if (!['darwin-arm64', 'linux-x64', 'linux-arm64'].includes(target)) throw new Er
 const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const native = JSON.parse(await readFile(path.join(root, 'native/build.json'), 'utf8'));
 if (native.platform !== process.platform || native.arch !== process.arch) throw new Error('The native binaries belong to another platform. Run npm run native:build on this host first.');
-execFileSync(path.join(root, 'node_modules/.bin/vsce'), ['package', '--target', target, '--no-dependencies', '--out', path.join(root, 'artifacts', `pdf-local-copilot-${manifest.version}-${target}.vsix`)], { cwd: root, stdio: 'inherit' });
+execFileSync(path.join(root, 'node_modules/.bin/vsce'), ['package', '--target', target, '--no-dependencies', '--githubBranch', 'main', '--out', path.join(root, 'artifacts', `${manifest.name}-${manifest.version}-${target}.vsix`)], { cwd: root, stdio: 'inherit' });

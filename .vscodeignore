@@ -5,6 +5,12 @@
 !docs/**
 !LICENSE
 !THIRD_PARTY_NOTICES.md
-!dist/**
-!native/**
+!dist/extension.cjs
+!dist/app.js
+!dist/style.css
+!dist/JSdiff-LICENSE
+!native/texpresso
+!native/texpresso-xetex
+!native/build.json
+!native/TEXPRESSO-LICENSE
 !media/**

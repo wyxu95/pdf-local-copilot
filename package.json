@@ -1,9 +1,11 @@
 {
-  "name": "pdf-local-copilot",
+  "name": "paper-copilot",
   "displayName": "Paper Copilot",
   "description": "Annotate your paper, revise with local Codex or Claude, and review live TeXpresso previews.",
-  "version": "0.8.23",
-  "publisher": "local-paper-tools",
+  "version": "0.8.24",
+  "publisher": "wyxu95",
+  "icon": "media/icon.png",
+  "keywords": ["latex", "pdf", "texpresso", "annotations", "codex", "claude"],
   "license": "MIT",
   "engines": {
     "vscode": "^1.96.0"
